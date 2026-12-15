@@ -724,15 +724,36 @@ const DIGITS_ONLY = /^\p{Nd}+$/u;
 /** Words read back before a key (`a/sms/tokens`), and the characters read for each of them. */
 const JOINED_WORDS_MAX = 4;
 const JOINED_WORD_SPAN = 64 + 6;
+/** A character outside ASCII: the only ones NFKC can change. */
+const NON_ASCII = /\P{ASCII}/gu;
+/**
+ * The slice with its full-width and small forms folded (NFKC: `／` `：` `｜` `，` `﹕`… become `/ : | ,` `:`), one
+ * character at a time and only when the folded form has the same length, so that every offset of the slice stays true
+ * to the text (a character that NFKC would turn into several is left as it is).
+ */
+function foldedSlice(slice: string): string {
+  return slice.replace(NON_ASCII, c => {
+    const folded = c.normalize('NFKC');
+    return folded.length === c.length ? folded : c;
+  });
+}
+
 /**
  * The key with the words joined before it, read as words of it (isCount): at most JOINED_WORDS_MAX of them, each read
  * from one slice of JOINED_WORD_SPAN characters, so the cost is bounded whatever the text; the key alone when none.
+ * The slice is folded (NFKC) before the match, so a full-width form of a joiner is the joiner.
+ *
+ * The slice is cut on both sides on purpose. JOINED_WORD is anchored at its end (`$`): V8 matches an end-anchored
+ * pattern of bounded length from the end, so a slice that started at 0 (`text.slice(0, at)`) would cost the same
+ * there, but that is an optimisation of V8, not of the language, and gcp-core-common can run on other engines, which
+ * may try the pattern from every start of the text. The left bound keeps the cost at JOINED_WORD_SPAN characters per
+ * word on any engine.
  */
 function joinedKey(text: string, key: string, keyStart: number): string {
   let at = keyStart;
   let joined = key;
   for (let hop = 0; hop < JOINED_WORDS_MAX; hop++) {
-    const word = JOINED_WORD.exec(text.slice(Math.max(0, at - JOINED_WORD_SPAN), at));
+    const word = JOINED_WORD.exec(foldedSlice(text.slice(Math.max(0, at - JOINED_WORD_SPAN), at)));
     if (!word || DIGITS_ONLY.test(word[1])) break;
     joined = `${word[1]}_${joined}`;
     at -= word[0].length;

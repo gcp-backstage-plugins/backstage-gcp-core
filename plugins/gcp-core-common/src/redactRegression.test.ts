@@ -335,7 +335,9 @@ describe('the count rule against master (#60)', () => {
     // Other joiners (#64), a quoted word, a blank after the joiner, a longer chain.
     'sms|tokens', 'sms>tokens', 'sms,tokens', 'sms+tokens', 'sms@tokens', 'sms;tokens', 'sms~tokens', 'sms#tokens',
     'sms&tokens', 'sms\\tokens', 'sms::tokens', 'sms//tokens', '"sms"/tokens', 'sms/ tokens',
-    'sms/x/tokens', 'a|sms|sessions'];
+    'sms/x/tokens', 'a|sms|sessions',
+    // Full-width forms of the decided joiners (#69), folded before the walk.
+    'sms\uFF0Ftokens', 'sms\uFF1Atokens', 'sms\uFF5Ctokens', 'sms\uFF0Ctokens', 'sms\uFF0F\uFF0Ftokens', 'reset\uFF1Asessions'];
   const SEPARATORS = ['=', ': ', ':', ' = ', '%3D', '": ', '":', "'=", ' -> ', ': |\n  '];
   const NUMBERS = ['7', '42', '4821', '58217'];
   const AFTER = ['', ';', '&', ')', '}', ']', ',', ' ', '\n', ',"', ",'", '}},"', ', "'];
