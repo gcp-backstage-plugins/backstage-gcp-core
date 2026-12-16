@@ -54,6 +54,9 @@ describe('credential pair rules on long input, without the cut of redactText (ev
     ['counts under keys joined by a bar, many words', (n: number) => 'a|b|c|d|e|sms|tokens: 12 '.repeat(n / 26)],
     ['counts under keys joined by a comma', (n: number) => 'sms,tokens: 12 '.repeat(n / 15)],
     ['counts under keys joined by full-width forms, many words', (n: number) => 'a\uFF5Cb\uFF5Cc\uFF5Cd\uFF5Ce\uFF5Csms\uFF0Ftokens: 12 '.repeat(n / 26)],
+    ['counts under keys joined by `^` and `!`, many words', (n: number) => 'a^b!c^d!e^sms!tokens: 12 '.repeat(n / 24)],
+    ['counts under keys joined by `^ ` with blanks', (n: number) => 'a^ b^ c^ d^ sms^ tokens: 12 '.repeat(n / 28)],
+    ['digit-like characters between joiners before a count', (n: number) => '\u2460/\u00B2/\u2083|sms/tokens: 12 '.repeat(n / 22)],
     ['full-width characters that NFKC lengthens before a count', (n: number) => `${'\u3300'.repeat(n / 2)}tokens: 12 `],
     ['joiners and key characters before one count', (n: number) => `${'a|'.repeat(n / 2)}tokens: 12 `],
   ])('%s: linear from 50,000 to 200,000 characters', (_name, shape) => {
