@@ -202,6 +202,15 @@ export function shadowClient<K extends keyof ShadowableClients>(name: K, client:
         }
         return original.apply(client, args);
       }
+      // A direct call: no caller's shadowWrite() scope. When it is shadowed, say so at `warn`, not `info`: a plugin
+      // pinned to an older gcp-core-node does not set the scope, so its own write is skipped here while it records
+      // `executed`. Nothing else would tell the operator (no error, no result), and a legitimate direct call in
+      // shadow mode is rare enough that the line is not noise. The target is left out (no address in the log).
+      if (ctx.shadowMode) {
+        ctx.logger.warn('gcp-core: a client write was shadowed (not sent); if a plugin made it inside its own shadowWrite(), it may run an older gcp-core-node that does not mark that scope', {
+          action: spec.action,
+        });
+      }
       try {
         const r = await shadowWrite({
           ...ctx,

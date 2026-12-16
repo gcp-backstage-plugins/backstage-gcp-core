@@ -86,6 +86,21 @@ describe('GcpCoreService.clients: shadow mode holds back every write', () => {
     expect(google.calls[0]).toMatch(/^GET /);
   });
 
+  it('a shadowed direct write is made visible: a warning names the action and the older gcp-core-node a caller may run', async () => {
+    const { core, logger } = build({ shadowMode: true }, { fetch: readOnlyGoogle().fetch });
+    await core.clients.cloudIdentityGroups.addMember('team@example.com', 'alice@example.com');
+    const call = (logger.warn as jest.Mock).mock.calls.find(c => /older gcp-core-node/.test(c[0]));
+    expect(call).toBeDefined();
+    expect(call![1]).toMatchObject({ action: 'gcpcore.clients.cloud_identity_groups.add_member' });
+    expect(JSON.stringify(call)).not.toMatch(/alice|team@/);
+  });
+
+  it('no such warning out of shadow mode', async () => {
+    const { core, logger } = build({ shadowMode: false }, { fetch: openGoogle().fetch });
+    await core.clients.cloudIdentityGroups.addMember('team@example.com', 'alice@example.com');
+    expect((logger.warn as jest.Mock).mock.calls.filter(c => /older gcp-core-node/.test(c[0]))).toEqual([]);
+  });
+
   it('the skipped Service Usage writes still return an operation, marked as not executed', async () => {
     const { core } = build({ shadowMode: true }, { fetch: readOnlyGoogle().fetch });
     const op = await core.clients.serviceUsage.enableService('demo-a', 'run.googleapis.com');
