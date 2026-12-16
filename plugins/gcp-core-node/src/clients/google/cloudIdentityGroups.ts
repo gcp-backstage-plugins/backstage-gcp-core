@@ -23,7 +23,7 @@ interface Membership {
  * Cloud Identity Groups API v1 over the shared HTTP client (https://docs.cloud.google.com/identity/docs/reference/rest):
  * - `groups.lookup` (group e-mail → `groups/<id>`), cached for the life of the client;
  * - `groups.memberships.list` (`view=FULL`), `searchTransitiveGroups`, `checkTransitiveMembership`;
- * - `groups.memberships.create`, `lookup` and `delete` for writes, which the caller wraps in `shadowWrite()`.
+ * - `groups.memberships.create`, `lookup` and `delete` for writes, which `createGcpCoreService` wraps in `shadowWrite()`.
  * The identity needs a Cloud Identity / Workspace admin role that can read (and, for writes, manage) groups: see
  * `docs/iam-permissions.md` and #17.
  */

@@ -79,7 +79,8 @@ for group reads.
   - Call telemetry: every outbound call of gcp-core is recorded (target, operation, origin, duration, outcome; no
     payload) in memory with the 10-day retention, purged every 6 hours. To keep it in PostgreSQL, pass
     `overrides.telemetry: createDatabaseTelemetryRecorder({ knex, table: '<prefix>_call_telemetry' })`.
-  - Audit of gcp-core's own writes (ITSM ticket, notification, GitOps change request; SUITE.md §5): every write
+  - Audit of gcp-core's own writes (ITSM ticket, notification, GitOps change request, and the write methods of
+    `gcpCore.clients`: Cloud Identity `addMember` / `removeMember`, Service Usage `enableService` / `disableService`; SUITE.md §5): every write
     and every shadow skip goes through `shadowWrite()`, and is audited only when you pass an audit log as
     `overrides.audit`. The service lives in the root context and has no plugin database, so without it these writes
     are logged but not audited, and the backend warns at start (`no overrides.audit`). Pass any `AuditLog`: the
@@ -88,6 +89,13 @@ for group reads.
     the `knex` package from `backend.database`), or your own adapter to a SIEM. The row's `details.outcome` is what
     the provider did: `executed`, `failed` (with `details.error`), `skipped`, `no_change` or `shadow_skip`. An audit
     failure never makes an ITSM hook or a notification throw: the result carries the warning `audit row not stored`.
+    A direct call to a client write in shadow mode sends no request, is audited as `shadow_skip` (actor
+    `system:gcp-core`) and returns nothing (Service Usage returns `operations/shadow-skip`, `done: true`). A
+    plugin that already wraps the call in `shadowWrite()` keeps its own single audit entry: with `gcpCore.shadowMode`
+    off, gcp-core does not record a second one inside it. **Fail closed on mixed settings**: with `gcpCore.shadowMode`
+    on, a client write is never sent, even inside a plugin's `shadowWrite()` whose own shadow mode is off; gcp-core
+    refuses it with a `CONFIG_INVALID` error (a warning is logged, the plugin's audit row says `failed`). Keep the two
+    switches aligned: turn shadow mode off in gcp-core and in the plugin together.
   - Every configured URL must be `https://` without credentials (`http://localhost` is accepted outside
     production); redirects are never followed, so configure the final URL. The shared client refuses any other URL
     at call time too, and `GcpCoreService.http` sends the backend's Google token to `https://*.googleapis.com` only.

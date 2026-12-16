@@ -1,6 +1,6 @@
 # IAM permissions of gcp-core
 
-Public contract (D12). gcp-core reads; writes are made by the suite plugins, through `shadowWrite()`, with the roles
+Public contract (D12). gcp-core reads; writes are made by the suite plugins, through `shadowWrite()` (gcp-core's own client writes included), with the roles
 each plugin documents in its own `docs/iam-permissions.md`. Grant only what the modes you enabled need. The identity is
 the Backstage backend's service account, through Workload Identity Federation or an attached service account
 (Application Default Credentials, [ADC](https://docs.cloud.google.com/docs/authentication/application-default-credentials));
