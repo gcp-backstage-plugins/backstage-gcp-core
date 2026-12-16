@@ -96,15 +96,20 @@ for group reads.
     on, a client write is never sent, even inside a plugin's `shadowWrite()` whose own shadow mode is off; gcp-core
     refuses it with a `CONFIG_INVALID` error (a warning is logged, the plugin's audit row says `failed`). Keep the two
     switches aligned: turn shadow mode off in gcp-core and in the plugin together.
-    **Compatibility**: a plugin that wraps a client write in its own `shadowWrite()` needs gcp-core-node from the change
-    that introduced this boundary (SUITE.md §5) or later. With an older gcp-core-node in the plugin, gcp-core cannot tell
+    **Compatibility**: a plugin that wraps a client write in its own `shadowWrite()` needs gcp-core-node 0.2.0 or later (the merge of PR #74, closing #71; SUITE.md §5).
+    Sibling plugins pin a commit (ADR 0004): check that a pinned commit is at or after that merge with `git merge-base
+    --is-ancestor <merge-sha-of-#74> <pinned-sha>` in a clone of gcp-core (exit 0 means yes), or read the installed
+    version (`yarn why @gcp-backstage/backstage-plugin-gcp-core-node`, 0.2.0 from that merge on). With an older gcp-core-node in the plugin, gcp-core cannot tell
     the call is already inside a boundary: with `gcpCore.shadowMode` on it skips the write and returns nothing while the
     plugin records `executed`, and with it off the write is audited twice. gcp-core logs a warning (`a client write was
     shadowed ... older gcp-core-node`) whenever it shadows a direct write; search the backend log for it. Move gcp-core
     and the suite plugins to this version together.
     **Upgrade note**: `gcpCore.shadowMode` is `true` by default, even without a `gcpCore` block, and until this change it
-    had no effect on these writes. A deployment that is live through a plugin (plugin shadow mode off) therefore gets a
-    `CONFIG_INVALID` error on every client write after the upgrade until it sets `gcpCore.shadowMode: false`.
+    had no effect on these writes. A deployment that is live through a plugin (plugin shadow mode off) therefore sees one of two outcomes
+    after the upgrade, until it sets `gcpCore.shadowMode: false`. A plugin on gcp-core-node 0.2.0 or later that wraps its
+    writes in `shadowWrite()` gets a `CONFIG_INVALID` error on each write, and only with non-simulated clients
+    (`gcpCore.clients.mode` other than `simulated`; the built-in simulated twins are not wrapped). A direct caller, or a
+    plugin on an older pin, gets a silent skip (nothing is sent, no error) plus the new warning in the backend log.
   - Every configured URL must be `https://` without credentials (`http://localhost` is accepted outside
     production); redirects are never followed, so configure the final URL. The shared client refuses any other URL
     at call time too, and `GcpCoreService.http` sends the backend's Google token to `https://*.googleapis.com` only.
