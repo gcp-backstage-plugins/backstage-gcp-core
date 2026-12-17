@@ -68,3 +68,5 @@ url-host  plugins/gcp-core-common/src/redactAt7358ea4.testUtils.ts  www.unicode.
 url-host  plugins/gcp-core-common/src/redactAt7358ea4.testUtils.ts  www.iana.org  # verbatim test copy of credentialPairs.ts at 7358ea4: same citation (IANA auth scheme registry)
 url-host  plugins/gcp-core-common/src/redactAt2143088.testUtils.ts  www.unicode.org  # verbatim test copy of credentialPairs.ts on master at 2143088: same citation (UTS #39)
 url-host  plugins/gcp-core-common/src/redactAt2143088.testUtils.ts  www.iana.org  # verbatim test copy of credentialPairs.ts on master at 2143088: same citation (IANA auth scheme registry)
+url-host  .github/workflows/ci.yml  github.com/rhysd  # pinned actionlint release binary (GitHub Releases, sha256 verified), replaces the Docker Hub image
+url-host  .github/workflows/ci.yml  cloud.google.com  # Google's Docker Hub pull-through cache (mirror.gcr.io), documented there
