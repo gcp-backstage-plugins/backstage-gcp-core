@@ -1,6 +1,6 @@
 {
   "name": "@gcp-backstage/backstage-plugin-gcp-core-react",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Frontend library of the gcp-core foundation: ProjectPicker, CsvExportButton, AuditLogTable, KpiTile, PeriodSelector, ShadowModeBadge, StatusChip, EmptyState and the suite theme tokens.",
   "license": "Apache-2.0",
   "repository": {

@@ -1,9 +1,10 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
-import { safeErrorSummary } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import { GcpCoreError, safeErrorSummary } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import type { CloudIdentityGroupsClient, ServiceUsageClient } from '../clients';
 import type { GcpGitOpsProvider } from '../gitops';
 import { planMutations } from '../gitops/mutations';
 import type { AuditLog } from '../helpers/audit';
-import { isAuditAfterWriteError, shadowWrite } from '../helpers/shadowWrite';
+import { insideShadowWrite, isAuditAfterWriteError, shadowWrite } from '../helpers/shadowWrite';
 import type { GcpItsmHook } from '../itsm';
 import type { NotificationProvider } from '../notify';
 
@@ -132,4 +133,108 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
       return { status: 'shadow_skip', files };
     },
   };
+}
+
+/** The clients of `GcpCoreService.clients` that expose a write. `cloudAsset` and `bigQuery` are read-only by contract. */
+export interface ShadowableClients {
+  cloudIdentityGroups: CloudIdentityGroupsClient;
+  serviceUsage: ServiceUsageClient;
+}
+
+interface WriteMethod {
+  action: string;
+  /** What the write targets (a group e-mail or a project id); never a payload. */
+  target: (...args: any[]) => string;
+  /** What a skipped write returns, so that the caller's types hold. */
+  skipped: (...args: any[]) => unknown;
+}
+
+const skippedOperation = () => ({ name: 'operations/shadow-skip', done: true });
+
+/**
+ * Every write-capable method of every client exposed on `GcpCoreService.clients` (SUITE.md §5 "Writes"). A method
+ * that is not listed here is a read: the class guard in `shadowClients.test.ts` fails when a client gains a method
+ * that is neither listed here nor declared a read, so a new write cannot slip through unwrapped.
+ */
+export const CLIENT_WRITE_METHODS: { [K in keyof ShadowableClients]: { [M in keyof ShadowableClients[K]]?: WriteMethod } } = {
+  cloudIdentityGroups: {
+    addMember: { action: 'gcpcore.clients.cloud_identity_groups.add_member', target: (group: string) => group, skipped: () => undefined },
+    removeMember: { action: 'gcpcore.clients.cloud_identity_groups.remove_member', target: (group: string) => group, skipped: () => undefined },
+  },
+  serviceUsage: {
+    enableService: { action: 'gcpcore.clients.service_usage.enable', target: (project: string) => project, skipped: skippedOperation },
+    disableService: { action: 'gcpcore.clients.service_usage.disable', target: (project: string) => project, skipped: skippedOperation },
+  },
+};
+
+/** Details of one client write: the member or the service, as the audit already holds the e-mail key (SUITE.md §5 "Logs"). */
+const writeDetails = (name: string, args: unknown[]): Record<string, unknown> =>
+  name === 'cloudIdentityGroups' ? { member: args[1] } : { service: args[1] };
+
+/**
+ * Same boundary for the write methods of one Google client: a direct call through `service.clients` in shadow mode
+ * records the intent (log + audit `shadow_skip`) and sends no request; out of shadow mode it runs and is audited
+ * `executed` or `failed`. Reads are passed through untouched.
+ *
+ * Double shadowing: a caller (a suite plugin) that already wraps the call in `shadowWrite()` owns the audit entry.
+ * Inside that `write()`, with the core's own shadow mode off, this wrapper is a pass-through: one audit entry, one
+ * real call. Mixed settings FAIL CLOSED (operator decision 2026-12-16): with the core's shadow mode on, a write inside
+ * a caller's `shadowWrite()` whose own mode is off is never sent; it is refused with `CONFIG_INVALID` (an inconsistent
+ * configuration, operator-fixable, HTTP 500 in the suite's table), and the caller's boundary audits it as failed.
+ */
+export function shadowClient<K extends keyof ShadowableClients>(name: K, client: ShadowableClients[K], ctx: ShadowContext): ShadowableClients[K] {
+  const wrapped = new Map<string | symbol, unknown>();
+  for (const [method, spec] of Object.entries(CLIENT_WRITE_METHODS[name] as Record<string, WriteMethod>)) {
+    const original = (client as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[method];
+    if (typeof original !== 'function') continue;
+    wrapped.set(method, async (...args: unknown[]) => {
+      if (insideShadowWrite()) {
+        // Mixed settings fail closed: the core's shadow mode is never overridden by a caller's own switch.
+        if (ctx.shadowMode) {
+          ctx.logger.warn('gcp-core: a caller\'s shadowWrite() executes a client write while gcpCore.shadowMode is on; the write is refused', {
+            action: spec.action,
+          });
+          throw new GcpCoreError(
+            'CONFIG_INVALID',
+            'gcpCore.shadowMode is on: this client write is refused, even inside a shadowWrite() whose own shadow mode is off. Align the two settings.',
+            { action: spec.action },
+          );
+        }
+        return original.apply(client, args);
+      }
+      // A direct call: no caller's shadowWrite() scope. When it is shadowed, say so at `warn`, not `info`: a plugin
+      // pinned to an older gcp-core-node does not set the scope, so its own write is skipped here while it records
+      // `executed`. Nothing else would tell the operator (no error, no result), and a legitimate direct call in
+      // shadow mode is rare enough that the line is not noise. The target is left out (no address in the log).
+      if (ctx.shadowMode) {
+        ctx.logger.warn('gcp-core: a client write was shadowed (not sent); if a plugin made it inside its own shadowWrite(), it may run an older gcp-core-node that does not mark that scope', {
+          action: spec.action,
+        });
+      }
+      try {
+        const r = await shadowWrite({
+          ...ctx,
+          action: spec.action,
+          target: spec.target(...args),
+          actor: 'system:gcp-core',
+          details: writeDetails(name, args),
+          write: () => original.apply(client, args),
+        });
+        return r.executed ? r.result : spec.skipped(...args);
+      } catch (err) {
+        // The write ran; only its audit row is missing. Never report it as failed, never invite a retry.
+        if (isAuditAfterWriteError(err)) return err.result;
+        throw err;
+      }
+    });
+  }
+  // A proxy, not a copy: an override may be a class instance (prototype methods, private fields), so every other
+  // member is read from, and called on, the original client.
+  return new Proxy(client, {
+    get(target, prop) {
+      if (wrapped.has(prop)) return wrapped.get(prop);
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }

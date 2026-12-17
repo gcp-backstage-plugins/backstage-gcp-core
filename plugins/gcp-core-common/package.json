@@ -1,6 +1,6 @@
 {
   "name": "@gcp-backstage/backstage-plugin-gcp-core-common",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Isomorphic contracts of the gcp-core foundation of the GCP plugin suite for Backstage: project access types, directory and ITSM DTOs, permissions, error codes, CSV sanitizer.",
   "license": "Apache-2.0",
   "repository": {

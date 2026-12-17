@@ -48,7 +48,7 @@ Facts (read 2026-12-06):
     [parameterized queries](https://docs.cloud.google.com/bigquery/docs/parameterized-queries)).
 - **Simulators**: every client, resolver and provider has a deterministic in-memory twin selected by configuration;
   with no `gcpCore` configuration the service is fully simulated (dev app with zero cloud).
-- **Writes**: clients expose writes, callers wrap them in `shadowWrite()` (SUITE.md §5).
+- **Writes**: clients expose writes; `createGcpCoreService` wraps them in the shadow boundary (`shadowWrite()`), so a direct call through `GcpCoreService.clients` honours shadow mode. A caller that wraps a write itself is not shadowed twice when gcp-core's shadow mode is off; when it is on, the write is refused with `CONFIG_INVALID` even inside a caller's `shadowWrite()` whose own shadow mode is off (mixed settings fail closed, operator decision 2026-12-16; SUITE.md §5).
 
 ## Consequences
 

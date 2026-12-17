@@ -79,7 +79,8 @@ for group reads.
   - Call telemetry: every outbound call of gcp-core is recorded (target, operation, origin, duration, outcome; no
     payload) in memory with the 10-day retention, purged every 6 hours. To keep it in PostgreSQL, pass
     `overrides.telemetry: createDatabaseTelemetryRecorder({ knex, table: '<prefix>_call_telemetry' })`.
-  - Audit of gcp-core's own writes (ITSM ticket, notification, GitOps change request; SUITE.md §5): every write
+  - Audit of gcp-core's own writes (ITSM ticket, notification, GitOps change request, and the write methods of
+    `gcpCore.clients`: Cloud Identity `addMember` / `removeMember`, Service Usage `enableService` / `disableService`; SUITE.md §5): every write
     and every shadow skip goes through `shadowWrite()`, and is audited only when you pass an audit log as
     `overrides.audit`. The service lives in the root context and has no plugin database, so without it these writes
     are logged but not audited, and the backend warns at start (`no overrides.audit`). Pass any `AuditLog`: the
@@ -88,6 +89,27 @@ for group reads.
     the `knex` package from `backend.database`), or your own adapter to a SIEM. The row's `details.outcome` is what
     the provider did: `executed`, `failed` (with `details.error`), `skipped`, `no_change` or `shadow_skip`. An audit
     failure never makes an ITSM hook or a notification throw: the result carries the warning `audit row not stored`.
+    A direct call to a client write in shadow mode sends no request, is audited as `shadow_skip` (actor
+    `system:gcp-core`) and returns nothing (Service Usage returns `operations/shadow-skip`, `done: true`). A
+    plugin that already wraps the call in `shadowWrite()` keeps its own single audit entry: with `gcpCore.shadowMode`
+    off, gcp-core does not record a second one inside it. **Fail closed on mixed settings**: with `gcpCore.shadowMode`
+    on, a client write is never sent, even inside a plugin's `shadowWrite()` whose own shadow mode is off; gcp-core
+    refuses it with a `CONFIG_INVALID` error (a warning is logged, the plugin's audit row says `failed`). Keep the two
+    switches aligned: turn shadow mode off in gcp-core and in the plugin together.
+    **Compatibility**: a plugin that wraps a client write in its own `shadowWrite()` needs gcp-core-node 0.2.0 or later (the merge of PR #74, closing #71; SUITE.md §5).
+    Sibling plugins pin a commit (ADR 0004): check that a pinned commit is at or after that merge with `git merge-base
+    --is-ancestor <merge-sha-of-#74> <pinned-sha>` in a clone of gcp-core (exit 0 means yes), or read the installed
+    version (`yarn why @gcp-backstage/backstage-plugin-gcp-core-node`, 0.2.0 from that merge on). With an older gcp-core-node in the plugin, gcp-core cannot tell
+    the call is already inside a boundary: with `gcpCore.shadowMode` on it skips the write and returns nothing while the
+    plugin records `executed`, and with it off the write is audited twice. gcp-core logs a warning (`a client write was
+    shadowed ... older gcp-core-node`) whenever it shadows a direct write; search the backend log for it. Move gcp-core
+    and the suite plugins to this version together.
+    **Upgrade note**: `gcpCore.shadowMode` is `true` by default, even without a `gcpCore` block, and until this change it
+    had no effect on these writes. A deployment that is live through a plugin (plugin shadow mode off) therefore sees one of two outcomes
+    after the upgrade, until it sets `gcpCore.shadowMode: false`. A plugin on gcp-core-node 0.2.0 or later that wraps its
+    writes in `shadowWrite()` gets a `CONFIG_INVALID` error on each write, and only with non-simulated clients
+    (`gcpCore.clients.mode` other than `simulated`; the built-in simulated twins are not wrapped). A direct caller, or a
+    plugin on an older pin, gets a silent skip (nothing is sent, no error) plus the new warning in the backend log.
   - Every configured URL must be `https://` without credentials (`http://localhost` is accepted outside
     production); redirects are never followed, so configure the final URL. The shared client refuses any other URL
     at call time too, and `GcpCoreService.http` sends the backend's Google token to `https://*.googleapis.com` only.
