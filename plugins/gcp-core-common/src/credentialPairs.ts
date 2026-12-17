@@ -710,13 +710,14 @@ const LEADING_NUMBER = new RegExp(
 
 /**
  * A word joined before a key (`sms/tokens`, `reset:tokens`, `sms|tokens`, `sms,tokens`): the word, its quote if it has
- * one, then a joiner. Two kinds (operator decision `redaction.count-rule`, #64): path-style joiners, one or two of
- * `/ \ | > + @ ~ #` or `:` (so `::` and `//` too), with one blank allowed after them; and `, ; &` (one or two), only
- * glued to the key, because `, ` and `; ` separate fields (`prompt_tokens: 12, total_tokens: 52`). A blank, a quote
- * or a bracket before the joiner is not part of it, so `{"mode":"reset","tokens":12}` stays two members.
+ * one, then a joiner. Two kinds (operator decisions `redaction.count-rule`, #64 and #69): path-style joiners, one or
+ * two of `/ \ | > + @ ~ # ^` or `:` (so `::` and `//` too), with one blank allowed after them; and `, ; & !` (one or
+ * two), only glued to the key, because `, ` and `; ` separate fields (`prompt_tokens: 12, total_tokens: 52`) and `! `
+ * ends a clause. A blank, a quote or a bracket before the joiner is not part of it, so `{"mode":"reset","tokens":12}`
+ * stays two members. `= ? * $ % <` are not joiners (operator decision 2026-12-16).
  */
 const JOINED_WORD = new RegExp(
-  `(${KC}{1,64})[${QUOTES}]?(?:[/\\\\|>+@~#:]{1,2}[ \\t]?|[,;&]{1,2})$`,
+  `(${KC}{1,64})[${QUOTES}]?(?:[/\\\\|>+@~#:^]{1,2}[ \\t]?|[,;&!]{1,2})$`,
   'u',
 );
 /** An all-digit word is a value (`12, tokens`), not a word of the key: the walk stops before it. */
@@ -724,15 +725,40 @@ const DIGITS_ONLY = /^\p{Nd}+$/u;
 /** Words read back before a key (`a/sms/tokens`), and the characters read for each of them. */
 const JOINED_WORDS_MAX = 4;
 const JOINED_WORD_SPAN = 64 + 6;
+/** A character outside ASCII: the only ones NFKC can change. */
+const NON_ASCII = /\P{ASCII}/gu;
+/** What a character must fold to (NFKC) to be read as a joiner: one of the characters of JOINED_WORD. */
+const JOINER_CHAR = /^[/\\|>+@~#:^,;&!]$/;
+/**
+ * The slice with its joiners folded: a character outside ASCII that NFKC turns into one joiner character of the same
+ * length (`／` `：` `｜` `，` `﹕` `！` `＾`…) is replaced by it. Nothing else is folded: not a word (a full-width or
+ * digit-like character in a word stays as written, so the all-digit test of the walk reads the text, never a fold),
+ * not a character that NFKC would turn into several (so every offset of the slice stays true to the text), and not an
+ * astral character that folds to one UTF-16 unit (`𝐬` is two units, its fold is one: left as it is, on purpose).
+ */
+function foldedSlice(slice: string): string {
+  return slice.replace(NON_ASCII, c => {
+    const folded = c.normalize('NFKC');
+    return folded.length === c.length && JOINER_CHAR.test(folded) ? folded : c;
+  });
+}
+
 /**
  * The key with the words joined before it, read as words of it (isCount): at most JOINED_WORDS_MAX of them, each read
  * from one slice of JOINED_WORD_SPAN characters, so the cost is bounded whatever the text; the key alone when none.
+ * The slice has its joiners folded (foldedSlice) before the match, so a full-width form of a joiner is the joiner.
+ *
+ * The slice is cut on both sides on purpose. JOINED_WORD is anchored at its end (`$`): V8 matches an end-anchored
+ * pattern of bounded length from the end, so a slice that started at 0 (`text.slice(0, at)`) would cost the same
+ * there, but that is an optimisation of V8, not of the language, and gcp-core-common can run on other engines, which
+ * may try the pattern from every start of the text. The left bound keeps the cost at JOINED_WORD_SPAN characters per
+ * word on any engine.
  */
 function joinedKey(text: string, key: string, keyStart: number): string {
   let at = keyStart;
   let joined = key;
   for (let hop = 0; hop < JOINED_WORDS_MAX; hop++) {
-    const word = JOINED_WORD.exec(text.slice(Math.max(0, at - JOINED_WORD_SPAN), at));
+    const word = JOINED_WORD.exec(foldedSlice(text.slice(Math.max(0, at - JOINED_WORD_SPAN), at)));
     if (!word || DIGITS_ONLY.test(word[1])) break;
     joined = `${word[1]}_${joined}`;
     at -= word[0].length;

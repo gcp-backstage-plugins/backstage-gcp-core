@@ -335,7 +335,14 @@ describe('the count rule against master (#60)', () => {
     // Other joiners (#64), a quoted word, a blank after the joiner, a longer chain.
     'sms|tokens', 'sms>tokens', 'sms,tokens', 'sms+tokens', 'sms@tokens', 'sms;tokens', 'sms~tokens', 'sms#tokens',
     'sms&tokens', 'sms\\tokens', 'sms::tokens', 'sms//tokens', '"sms"/tokens', 'sms/ tokens',
-    'sms/x/tokens', 'a|sms|sessions'];
+    'sms/x/tokens', 'a|sms|sessions',
+    // Full-width forms of the decided joiners (#69), folded before the walk.
+    'sms\uFF0Ftokens', 'sms\uFF1Atokens', 'sms\uFF5Ctokens', 'sms\uFF0Ctokens', 'sms\uFF0F\uFF0Ftokens', 'reset\uFF1Asessions',
+    // Digit-like characters are not digits, the fold reads joiners only (#69, review of a79ce90).
+    'sms/\u2460/tokens', 'sms/\u00B2/tokens', 'sms|\u2083|sessions', 'reset:\u2464/sessions', 'sms/\u2070/tokens',
+    // `!` and `^` join (operator decision 2026-12-16, #69).
+    'sms^tokens', 'sms^^tokens', 'sms^ tokens', 'sms!tokens', 'sms!!tokens', 'sms\uFF3Etokens', 'sms\uFF01tokens',
+    'a^sms!sessions'];
   const SEPARATORS = ['=', ': ', ':', ' = ', '%3D', '": ', '":', "'=", ' -> ', ': |\n  '];
   const NUMBERS = ['7', '42', '4821', '58217'];
   const AFTER = ['', ';', '&', ')', '}', ']', ',', ' ', '\n', ',"', ",'", '}},"', ', "'];

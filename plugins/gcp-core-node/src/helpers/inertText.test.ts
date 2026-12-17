@@ -271,7 +271,10 @@ describe('pipeline skips, draft markers, trailers and other references', () => {
 describe('long input costs linear time (the input is cut to the output cap before any rule runs)', () => {
   const LONG = 200_000;
   // Growth from n to 4n characters, not an absolute budget (timing.testUtils.ts): the cut to the output cap keeps the
-  // cost of a long input flat, a rule that ran before the cut (or a quadratic one after it) would grow with the input.
+  // cost of a long input flat, so a rule that ran before the cut would grow with the input. What these shapes do not
+  // catch: a quadratic rule after the cut (its input never exceeds the cap, so its cost cannot grow with the input here;
+  // the shape tests of each rule hold it) and a mild quadratic part before the cut, of the order of n^2/128, which the
+  // linear part of the cost dilutes below LINEAR_GROWTH_MAX at these sizes.
   it.each([
     ['[', (n: number) => '['.repeat(n)],
     ['spaces then a letter', (n: number) => `${' '.repeat(n)}a`],
