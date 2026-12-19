@@ -19,6 +19,8 @@
   <a href="docs/LOTS.md"><img alt="Status" src="https://img.shields.io/badge/status-pre--alpha-orange"></a>
   <a href="AGENTS.md"><img alt="AGENTS.md" src="https://img.shields.io/badge/AGENTS.md-any_agent-111111"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="CONTRIBUTING.md"><img alt="Contributions welcome" src="https://img.shields.io/badge/contributions-welcome-brightgreen"></a>
+  <a href="https://buymeacoffee.com/francoisgn"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-francoisgn-FFDD00?logo=buymeacoffee&amp;logoColor=black"></a>
 </p>
 
 > [!IMPORTANT]
@@ -163,7 +165,7 @@ scripts/            — local-check.sh (the CI replay), genericity guard, genera
 ## Part of the suite
 
 The shared conventions of the suite live here: [docs/suite/SUITE.md](docs/suite/SUITE.md). The repositories, all under
-`francoisgn`:
+`gcp-backstage-plugins`:
 
 | Repository | Plugin | Uses gcp-core |
 |---|---|---|

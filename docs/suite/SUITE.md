@@ -152,7 +152,7 @@ nominatively ("plug-in for Backstage"). The suite mark reads "GCP Backstage Plug
 
 Header, in the order of the README house style (`/readme:readme-style`): banner (`docs/assets/banner.png`), centered
 title, tagline, licence line, then one centered badge row: CI, Backstage version, TypeScript, Google Cloud product,
-status, AGENTS.md, licence (each linked to its evidence); no coffee badge on organisation repositories. Then a TL;DR,
+status, AGENTS.md, licence, **Contributions welcome**, **Buy Me a Coffee** (`https://buymeacoffee.com/francoisgn`) (each linked to its evidence). Then a TL;DR,
 "What it changes", "How it works" (Excalidraw diagram and the same in text), progress (generated), quick start, configuration, source map, "Part of the suite"
 table (§1), Contributing (issue first, upstream first), licence. Description and topics live in
 `.github/repo-settings.json`.
