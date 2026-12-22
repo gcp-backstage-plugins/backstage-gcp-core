@@ -69,8 +69,8 @@ Source: [`docs/diagrams/architecture.json`](docs/diagrams/architecture.json) (Ex
 | Lot | State | Done | Issue / PR |
 |---|---|---|---|
 | LOT-001 — Contracts and simulators | 🟢 shipped | 7/7 | [#1](https://github.com/gcp-backstage-plugins/backstage-gcp-core/issues/1) · [#33](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/33) · [#70](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/70) |
-| LOT-002 — Real Google access and project resolution | ⚪ to do | 9/10 | [#2](https://github.com/gcp-backstage-plugins/backstage-gcp-core/issues/2) |
-| LOT-003 — Integrations | ⚪ to do | 6/7 | [#3](https://github.com/gcp-backstage-plugins/backstage-gcp-core/issues/3) |
+| LOT-002 — Real Google access and project resolution | 🟢 shipped | 9/9 | [#2](https://github.com/gcp-backstage-plugins/backstage-gcp-core/issues/2) |
+| LOT-003 — Integrations | 🟢 shipped | 6/6 | [#3](https://github.com/gcp-backstage-plugins/backstage-gcp-core/issues/3) |
 | LOT-004 — REST, UI kit and adopter kit | 🔴 blocked | 0/3 | [#4](https://github.com/gcp-backstage-plugins/backstage-gcp-core/issues/4) |
 <!-- harness:end progress -->
 
