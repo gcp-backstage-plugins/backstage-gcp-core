@@ -31,7 +31,8 @@ export function createCatalogServiceProjectSource(deps: {
     const { items } = await deps.catalog.getEntities(
       {
         filter: { kind: 'User', 'spec.profile.email': email },
-        fields: ['metadata.name', 'metadata.namespace', 'metadata.title', 'metadata.labels', 'spec.profile'],
+        // Only what the readers use: the whole profile would bring `spec.profile.picture`, which may be a photo as a data URL.
+        fields: ['metadata.name', 'metadata.namespace', 'metadata.title', 'metadata.labels', 'spec.profile.email', 'spec.profile.displayName'],
       },
       { credentials: await deps.auth.getOwnServiceCredentials() },
     );

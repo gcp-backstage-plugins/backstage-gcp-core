@@ -166,9 +166,18 @@ describe('createUserIdentityResolver: an ambiguous catalog e-mail is not an iden
   it.each([
     ['blanks around it', ' jane@example.com '],
     ['a user: prefix', 'user:Jane@example.com'],
-    ['a length the catalog does not index', `${' '.repeat(200)}jane@example.com`],
+    ['blanks past the length the catalog indexes', `${' '.repeat(200)}jane@example.com`],
   ])('refuses when another entity stores the address with %s', async (_, stored) => {
     const { resolver } = setup({ ...jane, 'user:default/jdoe': { spec: { profile: { email: stored } } } });
+    await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).rejects.toThrow(/more than one User entity/);
+  });
+
+  it('refuses a canonical address too long to be searched when two entities carry it', async () => {
+    const email = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(30)}.example.com`;
+    const { resolver } = setup({
+      'user:default/jane': { spec: { profile: { email } } },
+      'user:default/jdoe': { spec: { profile: { email } } },
+    });
     await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).rejects.toThrow(/more than one User entity/);
   });
 

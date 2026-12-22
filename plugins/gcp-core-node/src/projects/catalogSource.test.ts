@@ -5,13 +5,18 @@ import { createCatalogServiceProjectSource } from './catalogSource';
 
 const user = (name: string, email: string) => ({ kind: 'User', metadata: { name }, spec: { profile: { email } } });
 
-/** Matches as the catalog backend does: lowercase only, no trimming, no prefix removal. */
+/** A canonical address longer than what the catalog indexes for search. */
+const LONG = `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(30)}.example.com`;
+
+/** Matches as the catalog backend does: lowercase only, no trimming, no prefix removal, nothing over 200 characters. */
 function setup(users: ReturnType<typeof user>[]) {
   const getEntities = jest.fn(async ({ filter }: any) => {
     const wanted = filter['spec.profile.email'];
     return {
       items: users.filter(
-        u => wanted === CATALOG_FILTER_EXISTS || [wanted].flat().includes(u.spec.profile.email.toLowerCase()),
+        u =>
+          wanted === CATALOG_FILTER_EXISTS ||
+          (u.spec.profile.email.length <= 200 && [wanted].flat().includes(u.spec.profile.email.toLowerCase())),
       ),
     };
   });
@@ -37,6 +42,29 @@ describe('createCatalogServiceProjectSource.findUsersByEmail', () => {
       await expect(createCatalogDirectoryProvider(source).getAccount('jane@example.com')).resolves.toBeUndefined();
     },
   );
+
+  it('returns every entity carrying a canonical address too long to be searched', async () => {
+    expect(LONG.length).toBeGreaterThan(200);
+    const { source } = setup([user('jane', LONG), user('jdoe', LONG)]);
+    await expect(source.findUsersByEmail([LONG])).resolves.toHaveLength(2);
+    await expect(createCatalogDirectoryProvider(source).getAccount(LONG)).resolves.toBeUndefined();
+  });
+
+  it('asks the catalog for the fields its readers use, never the whole profile or the picture', async () => {
+    const { source, getEntities } = setup([user('jane', 'jane@example.com')]);
+    await source.findUsersByEmail(['jane@example.com']);
+    expect(getEntities).toHaveBeenCalledTimes(2);
+    for (const [request] of getEntities.mock.calls) {
+      expect([...request.fields].sort()).toEqual([
+        'metadata.labels',
+        'metadata.name',
+        'metadata.namespace',
+        'metadata.title',
+        'spec.profile.displayName',
+        'spec.profile.email',
+      ]);
+    }
+  });
 
   it('does not return an entity twice, nor one with another address', async () => {
     const { source } = setup([user('jane', ' Jane@example.com'), user('john', ' john@example.com')]);
