@@ -1,6 +1,20 @@
 import { mockCredentials, mockServices } from '@backstage/backend-test-utils';
 import { createUserIdentityResolver } from './index';
 
+/** A catalog `getEntities` answering the User entities whose e-mail is in the filter (case-insensitive, like the catalog). */
+const claimants = (entities: Record<string, any>) =>
+  jest.fn(async ({ filter }: { filter: Record<string, any> }) => {
+    const wanted = [filter['spec.profile.email']].flat().map((e: string) => e.toLowerCase());
+    return {
+      items: Object.entries(entities)
+        .filter(([ref, e]) => ref.startsWith('user:') && wanted.includes(String(e?.spec?.profile?.email ?? '').trim().toLowerCase()))
+        .map(([ref, e]) => {
+          const [ns, name] = ref.slice('user:'.length).split('/');
+          return { kind: 'User', metadata: { namespace: ns, name }, spec: e.spec };
+        }),
+    };
+  });
+
 function setup(entities: Record<string, any>) {
   const getEntitiesByRefs = jest.fn(async ({ entityRefs }: { entityRefs: string[] }) => ({
     items: entityRefs.map(r => entities[r]),
@@ -13,7 +27,7 @@ function setup(entities: Record<string, any>) {
   };
   const resolver = createUserIdentityResolver({
     userInfo,
-    catalog: { getEntitiesByRefs } as any,
+    catalog: { getEntitiesByRefs, getEntities: claimants(entities) } as any,
     auth: mockServices.auth(),
   });
   return { resolver, getEntitiesByRefs, userInfo };
@@ -65,7 +79,7 @@ describe('createUserIdentityResolver: e-mails outside the suite format', () => {
       userInfo: {
         getUserInfo: jest.fn(async () => ({ userEntityRef: 'user:default/jane', ownershipEntityRefs: ['user:default/jane', 'group:default/team-a'] })),
       },
-      catalog: { getEntitiesByRefs } as any,
+      catalog: { getEntitiesByRefs, getEntities: claimants(entities) } as any,
       auth: mockServices.auth(),
       logger,
       ttlSeconds,
@@ -115,5 +129,39 @@ describe('createUserIdentityResolver: e-mails outside the suite format', () => {
     const { resolver, logger } = withLogger({ 'user:default/jane': { spec: { profile: { email: 'user:A-@Example.com' } } } });
     await resolver.resolve(mockCredentials.user('user:default/jane')).catch(() => undefined);
     expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { source: 'identity', email: 'a-@example.com' });
+  });
+});
+
+describe('createUserIdentityResolver: an ambiguous catalog e-mail is not an identity', () => {
+  const jane = { 'user:default/jane': { spec: { profile: { email: 'Jane@Example.com' } } } };
+
+  it('refuses the sign-in when another User entity carries the same e-mail, with its own message', async () => {
+    const { resolver } = setup({ ...jane, 'user:default/jdoe': { spec: { profile: { email: 'jane@example.com' } } } });
+    const err = await resolver.resolve(mockCredentials.user('user:default/jane')).catch(e => e);
+    expect(err).toMatchObject({ code: 'UNAUTHENTICATED' });
+    expect(err.message).toMatch(/more than one User entity/);
+    expect(err.message).not.toMatch(/no e-mail|outside the suite/);
+  });
+
+  it('accepts a single entity (its own entity is not a second claimant), looked up with the normalised address', async () => {
+    const { resolver } = setup(jane);
+    const id = await resolver.resolve(mockCredentials.user('user:default/jane'));
+    expect(id.email).toBe('jane@example.com');
+  });
+
+  it('does not count a claimant in another namespace as the same entity', async () => {
+    const { resolver } = setup({ ...jane, 'user:other/jane': { spec: { profile: { email: 'jane@example.com' } } } });
+    await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  });
+
+  it('fails closed when the lookup itself fails (no identity, nothing cached)', async () => {
+    const getEntities = claimants(jane).mockRejectedValueOnce(new Error('catalog down'));
+    const resolver = createUserIdentityResolver({
+      userInfo: { getUserInfo: async () => ({ userEntityRef: 'user:default/jane', ownershipEntityRefs: ['user:default/jane'] }) },
+      catalog: { getEntitiesByRefs: async () => ({ items: [jane['user:default/jane']] }), getEntities } as any,
+      auth: mockServices.auth(),
+    });
+    await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).rejects.toThrow('catalog down');
+    await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).resolves.toMatchObject({ email: 'jane@example.com' });
   });
 });

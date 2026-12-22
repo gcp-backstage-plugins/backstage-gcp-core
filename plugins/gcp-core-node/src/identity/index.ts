@@ -27,11 +27,13 @@ export interface UserIdentityResolver {
  * the user and group entities (`spec.profile.email`, https://backstage.io/docs/features/software-catalog/descriptor-format#kind-user).
  * Answers are cached for `ttlSeconds` (default 60). A user whose catalog e-mail is outside the suite's format
  * (`isValidEmail`) is refused with its own message, distinct from "no e-mail"; a group e-mail outside it is dropped.
- * Either address is logged once through `logger` (a warning, the address through `logField`).
+ * Either address is logged once through `logger` (a warning, the address through `logField`). An e-mail that more
+ * than one User entity carries is not an identity: the sign-in is refused, as the `catalog` directory does not
+ * resolve it either. Trust: the key comes from the catalog (HOW_TO_INTEGRATE.md).
  */
 export function createUserIdentityResolver(options: {
   userInfo: UserInfoService;
-  catalog: Pick<CatalogService, 'getEntitiesByRefs'>;
+  catalog: Pick<CatalogService, 'getEntitiesByRefs' | 'getEntities'>;
   auth: Pick<AuthService, 'getOwnServiceCredentials'>;
   ttlSeconds?: number;
   now?: () => number;
@@ -72,6 +74,23 @@ export function createUserIdentityResolver(options: {
       throw new GcpCoreError(
         'UNAUTHENTICATED',
         "The signed-in user's catalog e-mail (spec.profile.email) is outside the suite's e-mail format",
+        { userEntityRef: userRef },
+      );
+    }
+    const claimants = await options.catalog.getEntities(
+      {
+        filter: { kind: 'User', 'spec.profile.email': [...new Set([email, String((items[0]?.spec as any).profile.email).trim()])] },
+        fields: ['kind', 'metadata.name', 'metadata.namespace', 'spec.profile.email'],
+      },
+      { credentials: await options.auth.getOwnServiceCredentials() },
+    );
+    const refOf = (e: { kind?: string; metadata: { name: string; namespace?: string } }) =>
+      `${(e.kind ?? 'User').toLowerCase()}:${(e.metadata.namespace ?? 'default').toLowerCase()}/${e.metadata.name.toLowerCase()}`;
+    const others = claimants.items.filter(e => refOf(e) !== userRef && normalizeEmail(String((e.spec as any)?.profile?.email ?? '')) === email);
+    if (others.length > 0) {
+      throw new GcpCoreError(
+        'UNAUTHENTICATED',
+        "The signed-in user's catalog e-mail (spec.profile.email) is carried by more than one User entity",
         { userEntityRef: userRef },
       );
     }
