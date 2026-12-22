@@ -1,13 +1,22 @@
 import { mockCredentials, mockServices } from '@backstage/backend-test-utils';
+import { CATALOG_FILTER_EXISTS } from '@backstage/catalog-client';
 import { createUserIdentityResolver } from './index';
 
-/** A catalog `getEntities` answering the User entities whose e-mail is in the filter (case-insensitive, like the catalog). */
+/**
+ * A catalog `getEntities` for User e-mails, matching as the catalog backend does: stored values are lowercased, never
+ * trimmed nor stripped of a prefix, and a value longer than 200 characters is only found by an existence filter
+ * (`@backstage/plugin-catalog-backend` 4.1.0, `buildEntitySearch` and `applyPredicateEntityFilterToQuery`).
+ */
 const claimants = (entities: Record<string, any>) =>
   jest.fn(async ({ filter }: { filter: Record<string, any> }) => {
-    const wanted = [filter['spec.profile.email']].flat().map((e: string) => e.toLowerCase());
+    const wanted = filter['spec.profile.email'];
+    const matches = (stored: unknown) =>
+      typeof stored === 'string' &&
+      (wanted === CATALOG_FILTER_EXISTS ||
+        (stored.length <= 200 && [wanted].flat().some((e: string) => e.toLowerCase() === stored.toLowerCase())));
     return {
       items: Object.entries(entities)
-        .filter(([ref, e]) => ref.startsWith('user:') && wanted.includes(String(e?.spec?.profile?.email ?? '').trim().toLowerCase()))
+        .filter(([ref, e]) => ref.startsWith('user:') && matches(e?.spec?.profile?.email))
         .map(([ref, e]) => {
           const [ns, name] = ref.slice('user:'.length).split('/');
           return { kind: 'User', metadata: { namespace: ns, name }, spec: e.spec };
@@ -152,6 +161,31 @@ describe('createUserIdentityResolver: an ambiguous catalog e-mail is not an iden
   it('does not count a claimant in another namespace as the same entity', async () => {
     const { resolver } = setup({ ...jane, 'user:other/jane': { spec: { profile: { email: 'jane@example.com' } } } });
     await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).rejects.toMatchObject({ code: 'UNAUTHENTICATED' });
+  });
+
+  it.each([
+    ['blanks around it', ' jane@example.com '],
+    ['a user: prefix', 'user:Jane@example.com'],
+    ['a length the catalog does not index', `${' '.repeat(200)}jane@example.com`],
+  ])('refuses when another entity stores the address with %s', async (_, stored) => {
+    const { resolver } = setup({ ...jane, 'user:default/jdoe': { spec: { profile: { email: stored } } } });
+    await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).rejects.toThrow(/more than one User entity/);
+  });
+
+  it.each([' jane@example.com ', 'user:jane@example.com'])(
+    'refuses when the own entity stores %j and another one the same address',
+    async stored => {
+      const { resolver } = setup({
+        'user:default/jane': { spec: { profile: { email: stored } } },
+        'user:default/jdoe': { spec: { profile: { email: 'jane@example.com' } } },
+      });
+      await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).rejects.toThrow(/more than one User entity/);
+    },
+  );
+
+  it.each([' jane@example.com ', 'user:jane@example.com'])('accepts a single entity that stores %j', async stored => {
+    const { resolver } = setup({ 'user:default/jane': { spec: { profile: { email: stored } } } });
+    await expect(resolver.resolve(mockCredentials.user('user:default/jane'))).resolves.toMatchObject({ email: 'jane@example.com' });
   });
 
   it('fails closed when the lookup itself fails (no identity, nothing cached)', async () => {

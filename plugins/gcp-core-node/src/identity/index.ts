@@ -2,6 +2,7 @@ import type { AuthService, BackstageCredentials, LoggerService, UserInfoService 
 import type { CatalogService } from '@backstage/plugin-catalog-node';
 import { GcpCoreError, isValidEmail, normalizeEmail } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createRefusedEmailLog } from '../helpers/refusedEmails';
+import { createCatalogServiceProjectSource } from '../projects/catalogSource';
 
 /** Who is calling, as the suite's resolvers need it (SUITE §5 "Identity": the lowercased e-mail is the key). */
 export interface SuiteUserIdentity {
@@ -28,8 +29,8 @@ export interface UserIdentityResolver {
  * Answers are cached for `ttlSeconds` (default 60). A user whose catalog e-mail is outside the suite's format
  * (`isValidEmail`) is refused with its own message, distinct from "no e-mail"; a group e-mail outside it is dropped.
  * Either address is logged once through `logger` (a warning, the address through `logField`). An e-mail that more
- * than one User entity carries is not an identity: the sign-in is refused, as the `catalog` directory does not
- * resolve it either. Trust: the key comes from the catalog (HOW_TO_INTEGRATE.md).
+ * than one User entity carries (compared as `normalizeEmail` does, `findUsersByEmail`) is not an identity: the
+ * user's calls are refused, as the `catalog` directory does not resolve it either. Trust: the key comes from the catalog (HOW_TO_INTEGRATE.md).
  */
 export function createUserIdentityResolver(options: {
   userInfo: UserInfoService;
@@ -44,6 +45,7 @@ export function createUserIdentityResolver(options: {
   const now = options.now ?? Date.now;
   const cache = new Map<string, { expires: number; value: Promise<SuiteUserIdentity> }>();
   const refused = createRefusedEmailLog('identity', options.logger);
+  const catalogUsers = createCatalogServiceProjectSource(options);
 
   const load = async (credentials: BackstageCredentials): Promise<SuiteUserIdentity> => {
     const info = await options.userInfo.getUserInfo(credentials);
@@ -77,16 +79,11 @@ export function createUserIdentityResolver(options: {
         { userEntityRef: userRef },
       );
     }
-    const claimants = await options.catalog.getEntities(
-      {
-        filter: { kind: 'User', 'spec.profile.email': [...new Set([email, String((items[0]?.spec as any).profile.email).trim()])] },
-        fields: ['kind', 'metadata.name', 'metadata.namespace', 'spec.profile.email'],
-      },
-      { credentials: await options.auth.getOwnServiceCredentials() },
+    const refOf = (e: { metadata: { name: string; namespace?: string } }) =>
+      `user:${e.metadata.namespace ?? 'default'}/${e.metadata.name}`.toLowerCase();
+    const others = (await catalogUsers.findUsersByEmail([email])).filter(
+      u => refOf(u) !== userRef && normalizeEmail(String(u.spec?.profile?.email ?? '')) === email,
     );
-    const refOf = (e: { kind?: string; metadata: { name: string; namespace?: string } }) =>
-      `${(e.kind ?? 'User').toLowerCase()}:${(e.metadata.namespace ?? 'default').toLowerCase()}/${e.metadata.name.toLowerCase()}`;
-    const others = claimants.items.filter(e => refOf(e) !== userRef && normalizeEmail(String((e.spec as any)?.profile?.email ?? '')) === email);
     if (others.length > 0) {
       throw new GcpCoreError(
         'UNAUTHENTICATED',
