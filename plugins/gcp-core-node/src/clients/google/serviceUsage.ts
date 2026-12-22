@@ -17,7 +17,7 @@ interface Operation {
  * Service Usage API v1 over the shared HTTP client (https://docs.cloud.google.com/service-usage/docs/reference/rest):
  * `services.list` (`filter=state:ENABLED`), `services.get`, `services.enable`, `services.disable`, and
  * `operations.get` to wait for the long-running operation (polled every `pollMs`, at most `maxPolls` times; a still
- * running operation is returned with `done: false`). Writes are wrapped by the caller in `shadowWrite()`.
+ * running operation is returned with `done: false`). Writes are wrapped by `createGcpCoreService` in `shadowWrite()`.
  */
 export function createGoogleServiceUsageClient(options: {
   http: GcpHttpClient;

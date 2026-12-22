@@ -1,20 +1,30 @@
-# backstage-gcp-core
+<p align="center">
+  <img src="docs/assets/banner.png" width="100%" alt="gcp-core, the shared foundation of the GCP plugin suite for Backstage: one answer to &quot;which Google Cloud projects can this person see or configure?&quot;, ADC auth, ITSM, GitOps, shadow writes and audit">
+</p>
 
-![gcp-core, the shared foundation of the GCP plugin suite for Backstage: one answer to "which Google Cloud projects can this person see or configure?", ADC auth, ITSM, GitOps, shadow writes and audit](docs/assets/banner.png)
+<h1 align="center">backstage-gcp-core</h1>
 
-[![CI](https://github.com/gcp-backstage-plugins/backstage-gcp-core/actions/workflows/ci.yml/badge.svg)](https://github.com/gcp-backstage-plugins/backstage-gcp-core/actions/workflows/ci.yml)
-![Backstage](https://img.shields.io/badge/Backstage-1.57.4-9BF0E1?logo=backstage&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&logoColor=white)
-![Google Cloud](https://img.shields.io/badge/Google_Cloud-ADC%20%2F%20WIF-4285F4?logo=googlecloud&logoColor=white)
-![Status](https://img.shields.io/badge/status-pre--alpha-orange)
-![AGENTS.md](https://img.shields.io/badge/AGENTS.md-any_agent-111111)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen)](CONTRIBUTING.md)
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-francoisgn-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/francoisgn)
+<p align="center">
+  <strong>The shared foundation of the GCP plugin suite for Backstage (Google Cloud governance).</strong><br>
+  <sub>ADC auth · project access resolver · ITSM and GitOps hooks · shadow writes · audit · React kit</sub>
+</p>
 
-> **The shared foundation of the GCP plugin suite for Backstage (Google Cloud governance).** One answer to "which GCP
-> projects can the signed-in user view or configure, and at which level?", keyless Google authentication, ITSM and
-> GitOps hooks, shadow writes, audit, CSV and a small React kit, so that every plugin of the suite behaves the same.
+<p align="center"><sub>license <a href="LICENSE">Apache-2.0</a></sub></p>
+
+<p align="center">
+  <a href="https://github.com/gcp-backstage-plugins/backstage-gcp-core/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/gcp-backstage-plugins/backstage-gcp-core/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="backstage.json"><img alt="Backstage" src="https://img.shields.io/badge/Backstage-1.57.4-9BF0E1?logo=backstage&amp;logoColor=black"></a>
+  <a href="tsconfig.json"><img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-strict-3178C6?logo=typescript&amp;logoColor=white"></a>
+  <a href="docs/iam-permissions.md"><img alt="Google Cloud" src="https://img.shields.io/badge/Google_Cloud-ADC%20%2F%20WIF-4285F4?logo=googlecloud&amp;logoColor=white"></a>
+  <a href="docs/LOTS.md"><img alt="Status" src="https://img.shields.io/badge/status-pre--alpha-orange"></a>
+  <a href="AGENTS.md"><img alt="AGENTS.md" src="https://img.shields.io/badge/AGENTS.md-any_agent-111111"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue"></a>
+  <a href="CONTRIBUTING.md"><img alt="Contributions welcome" src="https://img.shields.io/badge/contributions-welcome-brightgreen"></a>
+  <a href="https://buymeacoffee.com/francoisgn"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-francoisgn-FFDD00?logo=buymeacoffee&amp;logoColor=black"></a>
+</p>
+
+> [!IMPORTANT]
+> Pre-alpha: the contracts and simulators ship (M1); the real Google, ITSM and GitOps modes are being built. Not on npm yet. See [Progress](#progress).
 
 **TL;DR**: five Backstage plugins (Gemini Code Assist licences, Looker seats, spend protection, API allowlist, Apigee
 explorer) all need the same things: Google credentials without keys, the list of projects a user may touch, a ticket
@@ -38,7 +48,7 @@ The target once LOT-004 ships; in this pre-alpha only the simulated twins, the h
 | Every plugin has its own audit table, CSV export and job locking | Shared **append-only audit**, **formula-safe CSV**, **PostgreSQL advisory locks**, **call telemetry** |
 | Local development needs a cloud project | A **simulated twin** of every dependency: `yarn start` with zero cloud |
 
-## Architecture
+## How it works
 
 ![Architecture: suite plugins inject gcpCoreServiceRef from gcp-core-node, which holds auth, the project access resolver (IAM, groups, catalog, composite, cache, scope), ITSM, GitOps, directory, notifications, Google clients and helpers, each with a simulated twin; it calls Google Cloud APIs and third parties, and the plugins' PostgreSQL holds audit, telemetry and job locks; gcp-core-common holds the isomorphic contracts; the optional gcp-core-backend serves REST to the gcp-core-react ProjectPicker. The real modes are planned, the contracts and simulators are shipped](docs/diagrams/architecture.svg)
 
@@ -123,10 +133,39 @@ bash scripts/local-check.sh                    # the same checks as CI
 `notifications`. In production every mode must be set explicitly ([ADR 0005](docs/adr/0005-project-access-resolution.md)).
 IAM: [docs/iam-permissions.md](docs/iam-permissions.md).
 
+## Source map
+
+What is in the repository today (the plan is [docs/LOTS.md](docs/LOTS.md)).
+
+<!-- readme:begin sitemap -->
+```text
+README.md           — this page
+AGENTS.md           — rules for coding agents, including those integrating the plugin
+HOW_TO_INTEGRATE.md — the adopter playbook, for humans and agents: inspect, configure, wire, verify, report upstream
+CLAUDE.md           — entry point for Claude Code: imports AGENTS.md and the Belayline essentials
+CONTRIBUTING.md     — how to contribute: issue, branch, checks, draft PR, review
+CODE_OF_CONDUCT.md  — participation rules
+SECURITY.md         — how to report a vulnerability privately
+docs/               — spec, ADRs, operator decisions, lot plan, IAM permissions, the suite contract (docs/suite/SUITE.md) and diagrams
+plugins/            — the four packages: gcp-core-common (contracts), gcp-core-node (the service), gcp-core-backend (REST), gcp-core-react (UI kit)
+templates/          — adopter kit: app-config example, backend and frontend wiring, Terraform IAM, CI jobs
+LICENSE             — Apache-2.0
+NOTICE              — attribution notice
+backstage.json      — the Backstage release the workspace is pinned to
+package.json        — yarn workspace root and its scripts
+tsconfig.json       — shared TypeScript configuration
+yarn.lock           — pinned dependency tree
+scripts/            — local-check.sh (the CI replay), genericity guard, generated-file and import-boundary checks
+.github/            — CI and harness workflows, issue and PR templates, labels, repository settings
+.harness/           — vendored Belayline harness (do not edit)
+.claude/            — agents and skills of the harness for Claude Code
+```
+<!-- readme:end sitemap -->
+
 ## Part of the suite
 
 The shared conventions of the suite live here: [docs/suite/SUITE.md](docs/suite/SUITE.md). The repositories, all under
-`francoisgn`:
+`gcp-backstage-plugins`:
 
 | Repository | Plugin | Uses gcp-core |
 |---|---|---|

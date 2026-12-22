@@ -1,6 +1,6 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { referencePrefixes } from '../helpers/trustedFields';
-import { LOCAL_MODES, shadowGitOpsProvider, shadowItsmHook, shadowNotificationProvider } from './shadowProviders';
+import { LOCAL_MODES, shadowClient, shadowGitOpsProvider, type ShadowableClients, shadowItsmHook, shadowNotificationProvider } from './shadowProviders';
 import type { Config } from '@backstage/config';
 import { GcpCoreError, PROJECT_ACCESS_LEVELS, ProjectAccessLevel } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createAdcAuth, createSimulatedAuth } from '../auth/adc';
@@ -121,11 +121,19 @@ export function createGcpCoreService(options: CreateGcpCoreServiceOptions): GcpC
     production: true,
   });
 
+  const shadowCtx = { shadowMode: settings.shadowMode, logger, audit: o.audit };
+  // The write methods of the Google clients (Cloud Identity addMember/removeMember, Service Usage enable/disable) pass
+  // through the shadow boundary here, so a direct call through `service.clients` honours shadowMode (SUITE.md §5).
+  // As for the providers, only a built-in simulated twin is left unwrapped; an override is always wrapped.
+  const guarded = <K extends keyof ShadowableClients>(name: K, override: ShadowableClients[K] | undefined, simulated: () => ShadowableClients[K], google: () => ShadowableClients[K]) => {
+    if (override) return shadowClient(name, override, shadowCtx);
+    return simulatedClients ? simulated() : shadowClient(name, google(), shadowCtx);
+  };
   const clients: GcpCoreService['clients'] = {
-    cloudIdentityGroups:
-      o.clients?.cloudIdentityGroups ??
-      (simulatedClients ? createSimulatedCloudIdentityGroupsClient() : createGoogleCloudIdentityGroupsClient({ http })),
-    serviceUsage: o.clients?.serviceUsage ?? (simulatedClients ? createSimulatedServiceUsageClient() : createGoogleServiceUsageClient({ http })),
+    cloudIdentityGroups: guarded('cloudIdentityGroups', o.clients?.cloudIdentityGroups, createSimulatedCloudIdentityGroupsClient, () =>
+      createGoogleCloudIdentityGroupsClient({ http }),
+    ),
+    serviceUsage: guarded('serviceUsage', o.clients?.serviceUsage, createSimulatedServiceUsageClient, () => createGoogleServiceUsageClient({ http })),
     cloudAsset: o.clients?.cloudAsset ?? (simulatedClients ? createSimulatedCloudAssetClient() : createGoogleCloudAssetClient({ http })),
     bigQuery:
       o.clients?.bigQuery ??
@@ -298,7 +306,6 @@ export function createGcpCoreService(options: CreateGcpCoreServiceOptions): GcpC
     return notYet(`itsm mode "${mode}"`);
   };
   // Every provider that writes outside the process, built-in or override, goes through shadowWrite() (SUITE.md §5).
-  const shadowCtx = { shadowMode: settings.shadowMode, logger, audit: o.audit };
   // Only a built-in local mode skips the boundary; an override is always wrapped, whatever its id.
   const builtInItsm = () => (LOCAL_MODES.has(settings.itsmMode) ? itsmFor(settings.itsmMode) : shadowItsmHook(itsmFor(settings.itsmMode), shadowCtx));
   const itsm = o.itsm ? shadowItsmHook(o.itsm, shadowCtx) : builtInItsm();

@@ -1,6 +1,7 @@
 /* eslint jest/expect-expect: ["warn", { "assertFunctionNames": ["expect", "hides", "keeps"] }] */
 import { isCredentialKey } from './credentialPairs';
 import { redactText, redactValue } from './index';
+import { redactText as redactAtMaster } from './redactAt2143088.testUtils';
 import { fill, growth, LINEAR_GROWTH_MAX } from './timing.testUtils';
 
 /**
@@ -706,6 +707,153 @@ describe('#64: a qualifier word reaches the key through any joiner, not only a s
 
   it('a joined qualifier hides the count under redactValue strings too', () => {
     expect(redactValue({ note: 'sms|tokens: 4821' })).toEqual({ note: expect.not.stringContaining('4821') });
+  });
+});
+
+describe('#69: full-width forms of the decided joiners are folded (NFKC) before the joiner walk', () => {
+  // The same joiners as above, written with the full-width (and small-form) characters NFKC folds to them.
+  const FULL_WIDTH = [
+    '\uFF0F', // /
+    '\uFF1A', // :
+    '\uFF5C', // |
+    '\uFF1E', // >
+    '\uFF0B', // +
+    '\uFF20', // @
+    '\uFF5E', // ~
+    '\uFF03', // #
+    '\uFF3C', // \
+    '\uFF0C', // ,
+    '\uFF1B', // ;
+    '\uFF06', // &
+    '\uFF0F\uFF0F', // //
+    '\uFF1A\uFF1A', // ::
+    '\uFF0F ', // / then a blank
+    '\uFE55', // small colon
+    '\uFE5F', // small number sign
+  ];
+  it.each(FULL_WIDTH)('sms%jtokens: a short number is hidden, in text and in a value', joiner => {
+    for (const sep of [': ', '=']) {
+      const text = `sms${joiner}tokens${sep}4821`;
+      expect([text, redactText(text)]).toEqual([text, expect.not.stringContaining('4821')]);
+    }
+    expect(redactText(`x sms${joiner}sessions: 12 y`)).not.toContain('12');
+    expect(redactValue({ note: `sms${joiner}tokens: 4821` })).toEqual({ note: expect.not.stringContaining('4821') });
+  });
+
+  it.each(FULL_WIDTH)('the same joiner %j without a qualifier word keeps the count', joiner => {
+    keeps(`cached${joiner}tokens: 64`);
+  });
+
+  it('a full-width comma then a blank still separates fields, as the ASCII one does', () => {
+    keeps('login: alice\uFF0C sessions: 3');
+    keeps('type=access\uFF06 tokens=3');
+  });
+
+  it('a surrogate pair or a character that NFKC would lengthen does not shift the words read back', () => {
+    // `\u3300` folds to several characters: only a character that folds to one is replaced, so offsets stay true.
+    const text = '\u3300 sms/tokens: 4821 \u{1D7D8}\u{1D7D8} cached/tokens: 64';
+    expect(redactText(text)).not.toContain('4821');
+    expect(redactText(text)).toContain('cached/tokens: 64');
+  });
+});
+
+describe('#69: the fold reads joiners only; a word is tested as written', () => {
+  // NFKC turns these characters of category `No` into one ASCII digit. They are not digits: the word they make is not
+  // all-digit, so the walk goes on to the qualifier before it (as it does on master, where nothing is folded).
+  it.each([
+    'sms/\u2460/tokens: 4821',
+    'sms/\u00B2/tokens: 4821',
+    'sms|\u2083|sessions: 12',
+    'reset:\u2464/sessions: 4821',
+    'sms/\u00B9/tokens: 4821',
+    'sms/\u2070/tokens: 4821',
+    'sms/\u24EA/tokens: 4821',
+    'sms/\u2089/tokens: 4821',
+  ])('a word of digit-like characters is not a value: %j is hidden', text => {
+    expect([text, redactText(text)]).toEqual([text, expect.not.stringMatching(/4821|: 12/)]);
+  });
+
+  it('a full-width qualifier word is not folded: the fold reads joiners only', () => {
+    // Only a character that folds to a decided joiner is replaced; `\uFF53\uFF4D\uFF53` stays what it is, as on master.
+    const text = '\uFF53\uFF4D\uFF53\uFF0Ftokens: 4821';
+    expect(redactText(text)).toBe(redactAtMaster(text, Infinity));
+  });
+});
+
+describe('#69: `!` and `^` are joiners (operator decision 2026-12-16)', () => {
+  // `^` is a path-style joiner (like `~`, `#`, `@`): one or two, a blank allowed after. `!` follows `, ; &`: one or
+  // two, glued to the key only, because `! ` ends a clause as `, ` separates fields.
+  it.each([
+    'sms^tokens', 'sms^^tokens', 'sms^ tokens', 'sms!tokens', 'sms!!tokens', 'sms\uFF3Etokens', 'sms\uFF01tokens',
+    'sms\uFE15tokens', 'sms\uFE57\uFE57tokens', 'sms^/tokens', 'a^b!sms^tokens', '"sms"^tokens',
+  ])('%s: a short number is hidden, in text and in a value', key => {
+    for (const sep of [': ', '=']) {
+      const text = `${key}${sep}4821`;
+      expect([text, redactText(text)]).toEqual([text, expect.not.stringContaining('4821')]);
+    }
+    expect(redactText(`x ${key.replace('tokens', 'sessions')}: 12 y`)).not.toContain('12');
+    expect(redactValue({ note: `${key}: 4821` })).toEqual({ note: expect.not.stringContaining('4821') });
+  });
+
+  it.each(['cached^tokens: 64', 'cached!tokens: 64', 'cached^ tokens: 64', 'cached\uFF3Etokens: 64'])(
+    '%j: no qualifier word, the count is kept',
+    text => keeps(text),
+  );
+
+  it('a blank after `!` separates fields, as a blank after a comma does', () => {
+    keeps('login: alice! sessions: 3');
+    keeps('type=access! tokens=3');
+    keeps('Login! sessions: 3');
+  });
+
+  it('a blank before the joiner is not part of it', () => {
+    keeps('sms ^tokens: 4821');
+    keeps('sms !tokens: 4821');
+  });
+
+  it('the walk stops at an all-digit word, as for the other joiners', () => {
+    keeps('sms^12^tokens: 4821');
+    keeps('sms!7!tokens: 4821');
+  });
+});
+
+describe('#69: `= ? * $ % <` do not join (operator decision 2026-12-16: frequent in logs, they would over-redact)', () => {
+  // key=value, URL query, globs and markdown, shell variables, percent-encoding, HTML and comparisons.
+  it.each(['=', '==', '?', '*', '**', '$', '%', '<', '<<'])('sms%stokens: 4821 keeps the count', joiner => {
+    keeps(`sms${joiner}tokens: 4821`);
+    keeps(`sms${joiner}sessions: 4821`);
+  });
+
+  it.each(['\uFF1D', '\uFF1F', '\uFF0A', '\uFF04', '\uFF05', '\uFF1C'])(
+    'the full-width form %j of one of them does not join either',
+    joiner => keeps(`sms${joiner}tokens: 4821`),
+  );
+
+  it('they stay unjoined in the shapes where they are frequent', () => {
+    keeps('GET /v1/list?sms=1&tokens=4821');
+    keeps('cost=sms*tokens: 4821');
+    keeps('rate<tokens: 4821');
+  });
+});
+
+describe('#69: the joiner walk stops at an all-digit word', () => {
+  // `sms/12/tokens: 4821` is shown on purpose (operator decision `redaction.count-rule`: an all-digit word is a value,
+  // not a word of the key): the qualifier `sms` sits past it and stays unjoined.
+  it.each([
+    'sms/12/tokens: 4821',
+    'sms|12>tokens: 4821',
+    'sms,7;tokens=4821',
+    'reset:5/sessions: 4821',
+    'sms/\uFF11\uFF12/tokens: 4821', // full-width digits are digits (\p{Nd})
+    'sms\uFF0F12\uFF0Ftokens: 4821',
+  ])('a qualifier past an all-digit word is not joined: %j', text => {
+    keeps(text);
+  });
+
+  it('a qualifier before a word that is not all digits is still joined', () => {
+    for (const text of ['sms/12a/tokens: 4821', 'sms/1.5/tokens: 4821', 'sms/x12/tokens: 4821']) {
+      expect([text, redactText(text)]).toEqual([text, expect.not.stringContaining('4821')]);
+    }
   });
 });
 

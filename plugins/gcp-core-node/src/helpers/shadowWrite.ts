@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { LoggerService } from '@backstage/backend-plugin-api';
 import { GcpCoreError, safeErrorSummary } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { AuditLog } from './audit';
@@ -48,6 +49,20 @@ export class AuditAfterWriteError<T = unknown> extends Error {
   }
 }
 
+/**
+ * Marks the asynchronous scope of a write that `shadowWrite()` is executing, so that a shadow boundary placed lower
+ * (the wrappers of `GcpCoreService.clients`) knows the caller already decided and audits: it passes through instead
+ * of recording a second entry. One store per process, shared by every copy of this package (`Symbol.for`), scoped to
+ * the call chain, never to a time window: a concurrent direct call is not inside it.
+ */
+const SCOPE_KEY = Symbol.for('@gcp-backstage/gcp-core-node/shadowWriteScope');
+const scope: AsyncLocalStorage<{ readonly executing: true }> = ((globalThis as any)[SCOPE_KEY] ??= new AsyncLocalStorage());
+
+/** Whether the caller is inside the `write()` of a `shadowWrite()` that is executing (shadow mode off there). */
+export function insideShadowWrite(): boolean {
+  return scope.getStore()?.executing === true;
+}
+
 /** Runs an external write unless shadow mode is on, and audits both cases (SUITE.md §5). */
 export async function shadowWrite<T>(options: ShadowWriteOptions<T>): Promise<ShadowWriteResult<T>> {
   const base = {
@@ -68,7 +83,7 @@ export async function shadowWrite<T>(options: ShadowWriteOptions<T>): Promise<Sh
   }
   let result: T;
   try {
-    result = await options.write();
+    result = await scope.run({ executing: true }, options.write);
   } catch (error) {
     const safe = safeErrorSummary(error);
     options.logger.warn('Write failed', { action: options.action, target: options.target, error: safe.code });

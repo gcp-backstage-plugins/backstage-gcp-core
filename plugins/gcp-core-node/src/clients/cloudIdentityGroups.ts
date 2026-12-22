@@ -9,8 +9,8 @@ export interface GroupMember {
 }
 
 /**
- * Cloud Identity Groups API v1 (https://docs.cloud.google.com/identity/docs/reference/rest). Writes are wrapped by
- * the caller in `shadowWrite()`.
+ * Cloud Identity Groups API v1 (https://docs.cloud.google.com/identity/docs/reference/rest). `GcpCoreService.clients`
+ * wraps the writes in `shadowWrite()`.
  */
 export interface CloudIdentityGroupsClient {
   /** Direct members of the group (`groups.memberships.list`). */

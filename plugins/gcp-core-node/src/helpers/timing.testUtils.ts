@@ -1,5 +1,7 @@
 /**
- * Time measures for the cost tests of the helpers (a copy of gcp-core-common's timing.testUtils.ts: -node cannot import from the -common source), built to hold on a shared CI runner: a busy machine slows some
+ * Time measures for the cost tests of the helpers (adapted from gcp-core-common's timing.testUtils.ts, which -node cannot import from
+ * the -common source: `bestOf` and the bound are the same, `growth` here keeps the smallest ratio of several attempts),
+ * built to hold on a shared CI runner: a busy machine slows some
  * runs, never all of them, so every figure is the best of several runs after a warm-up, and the linearity check compares
  * two sizes measured side by side (interleaved) instead of one size against an absolute number of milliseconds.
  */

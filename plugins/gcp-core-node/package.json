@@ -1,6 +1,6 @@
 {
   "name": "@gcp-backstage/backstage-plugin-gcp-core-node",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Backend library of the gcp-core foundation: GcpCoreService (ADC auth, project access resolvers, ITSM, GitOps, directory, notifications), Google clients with simulated twins, shadow writes, advisory locks, audit, CSV and telemetry helpers.",
   "license": "Apache-2.0",
   "repository": {

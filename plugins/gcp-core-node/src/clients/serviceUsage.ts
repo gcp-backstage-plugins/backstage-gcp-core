@@ -11,7 +11,7 @@ export interface ServiceUsageOperation {
 
 /**
  * Service Usage API v1 (https://docs.cloud.google.com/service-usage/docs/reference/rest). Services are named like
- * `bigquery.googleapis.com`. Writes are wrapped by the caller in `shadowWrite()`.
+ * `bigquery.googleapis.com`. `GcpCoreService.clients` wraps the writes in `shadowWrite()`.
  */
 export interface ServiceUsageClient {
   /** Enabled services of the project (`services.list` with `filter=state:ENABLED`). */
