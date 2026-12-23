@@ -61,6 +61,26 @@ Until npm publication (D5), in the adopter's backend and app packages, and the *
 
 Use the commit pinned by the suite plugin you install, or the latest commit of `master`.
 
+**Screens.** The suite's frontend packages are built on [`@backstage/ui`](https://ui.backstage.io), a peer dependency
+of `gcp-core-react` (`^0.20.0`, the version of Backstage 1.57.4): the app provides the one copy. In both frontend
+systems (new and legacy), an app created with `@backstage/create-app` for that release already has the two lines
+below; an older or hand-made app adds them, otherwise the screens render without colours or spacing:
+
+```jsonc
+// packages/app/package.json
+"dependencies": { "@backstage/ui": "^0.20.0" }
+```
+
+```ts
+// packages/app/src/index.tsx: the design tokens and base styles, once, for the whole app
+import '@backstage/ui/css/styles.css';
+```
+
+Neither `createApp` imports that style sheet for you. The app's theme sets light or dark for it
+(`data-theme-mode`); nothing else is to be wired. To restyle the suite alone, the CSS variables `--gcp-suite-*`
+still win over the library's tokens (`--gcp-suite-rag-<status>`, `--gcp-suite-accent`, `--gcp-suite-kpi-accent`): check
+the contrast of what you set.
+
 ## 4. Grant read-only IAM
 
 Apply [`templates/terraform/`](templates/terraform/main.tf) (variables: backend service account, quota project,
@@ -223,7 +243,7 @@ for group reads.
       `inactive`, `INACTIVE`, `0` as inactive: `active` must name an attribute that is true for an active person.
     - DNs are compared by value (RFC 4514 escapes). A server sending more than 5 MB on one connection is cut off.
 - Frontend: [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx) registers the API of the project picker
-  (new frontend system, and the legacy system variant).
+  (new frontend system, and the legacy system variant); the style sheet is in §3.
 
 ## 6. Verify
 

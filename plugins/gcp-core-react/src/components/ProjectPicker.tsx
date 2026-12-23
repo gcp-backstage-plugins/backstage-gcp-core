@@ -1,7 +1,11 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Alert, Select, SelectItem, Text } from '@backstage/ui';
 import { useApi } from '@backstage/core-plugin-api';
 import type { ProjectAccessLevel, ScopedGcpProject } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { gcpCoreApiRef } from '../api';
+
+/** Key of the "Select a project" option; no Google Cloud project id can hold an underscore. */
+const NONE = '_none';
 
 /**
  * Picks one of the signed-in user's GCP projects at `minLevel` or above (data from the gcp-core backend; the
@@ -14,7 +18,6 @@ export function ProjectPicker(props: {
   label?: string;
 }) {
   const api = useApi(gcpCoreApiRef);
-  const id = useId();
   const [projects, setProjects] = useState<ScopedGcpProject[] | undefined>();
   const [error, setError] = useState<string | undefined>();
   useEffect(() => {
@@ -27,24 +30,42 @@ export function ProjectPicker(props: {
       live = false;
     };
   }, [api, props.minLevel]);
-  if (error) return <span role="alert">Projects could not be loaded: {error}</span>;
-  if (!projects) return <span aria-busy="true">Loading projects…</span>;
-  if (projects.length === 0) return <span role="note">No project available at this access level.</span>;
+  if (error) return <Alert role="alert" status="danger" icon title={`Projects could not be loaded: ${error}`} />;
+  if (!projects) {
+    return (
+      <Text aria-busy="true" variant="body-medium">
+        Loading projects…
+      </Text>
+    );
+  }
+  if (projects.length === 0) {
+    return (
+      <Text role="note" variant="body-medium">
+        No project available at this access level.
+      </Text>
+    );
+  }
   return (
-    <label htmlFor={id} style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
-      {props.label ?? 'GCP project'}
-      <select
-        id={id}
-        value={props.value ?? ''}
-        onChange={e => props.onChange(projects.find(p => p.projectId === e.target.value))}
-      >
-        <option value="">Select a project</option>
-        {projects.map(p => (
-          <option key={p.projectId} value={p.projectId}>
-            {p.displayName} ({p.projectId}){p.environment ? ` · ${p.environment}` : ''}
-          </option>
-        ))}
-      </select>
-    </label>
+    <Select
+      label={props.label ?? 'GCP project'}
+      placeholder="Select a project"
+      items={[
+        { id: NONE, label: 'Select a project' },
+        ...projects.map(p => ({
+          id: p.projectId,
+          label: `${p.displayName} (${p.projectId})${p.environment ? ` · ${p.environment}` : ''}`,
+        })),
+      ]}
+      value={props.value || null}
+      onChange={key => props.onChange(projects.find(p => p.projectId === key))}
+      style={{ width: '100%', maxWidth: 480 }}
+    >
+      {item => (
+        // The text wraps: on a narrow screen the end of a long label (project id, environment) stays readable.
+        <SelectItem id={item.id} textValue={item.label} showSelectionIndicator>
+          <span style={{ overflowWrap: 'anywhere' }}>{item.label}</span>
+        </SelectItem>
+      )}
+    </Select>
   );
 }
