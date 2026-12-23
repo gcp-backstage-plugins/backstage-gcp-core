@@ -74,7 +74,7 @@ gcp-core-node     backend library:
                                (each with a deterministic simulated twin)
                     directory: DirectoryProvider contract + catalog | http (bearer, header, oauth2-client-credentials
                                with token cache, optional second call) | google-workspace (Admin SDK Directory API,
-                               read only) | simulated
+                               read only) | ldap (LDAPS or StartTLS) | simulated
                     notify:    NotificationProvider contract + smtp | log | backstage-notifications; a `skipped`
                                result carries an optional `reason` (`shadow` | `no-recipient` | `log-only`); a
                                missing or unknown reason reads as "no reason given"

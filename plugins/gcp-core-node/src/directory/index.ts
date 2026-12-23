@@ -3,7 +3,7 @@ import { DirectoryAccount, DirectoryActivity, normalizeEmail } from '@gcp-backst
 /**
  * The adopter's people directory (HR system, IdP export, catalog), used to know whether a person is still active,
  * who their manager is and which attributes drive automatic rules (SUITE §4 directory). Implementations: `catalog`,
- * `http` (bearer, header, oauth2-client-credentials, optional second call), `google-workspace` and `simulated`.
+ * `http` (bearer, header, oauth2-client-credentials, optional second call), `google-workspace`, `ldap` and `simulated`.
  * A provider never logs a directory payload (SUITE §5 "Logs").
  */
 export interface DirectoryProvider {
@@ -69,3 +69,4 @@ export function createSimulatedDirectoryProvider(accounts: DirectoryAccount[] = 
 
 export * from './real';
 export * from './googleWorkspace';
+export * from './ldap';

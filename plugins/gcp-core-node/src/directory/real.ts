@@ -34,6 +34,20 @@ export interface HttpDirectoryFields {
   attributes?: Record<string, string>;
 }
 
+/** Reads an active flag against the configured values (defaults: see `HttpDirectoryFields`). */
+export function activityReader(fields: { activeValues?: string[]; inactiveValues?: string[] }): (value: unknown) => DirectoryActivity {
+  const activeValues = new Set((fields.activeValues ?? ['true', 'active', 'ACTIVE', '1']).map(String));
+  const inactiveValues = new Set((fields.inactiveValues ?? ['false', 'inactive', 'INACTIVE', '0']).map(String));
+  // A missing or structured value is unknown, never inactive: a path typo must not mark everybody as a leaver.
+  return v => {
+    if (v === undefined || v === null || typeof v === 'object') return 'unknown';
+    if (typeof v === 'boolean') return v ? 'active' : 'inactive';
+    if (activeValues.has(String(v))) return 'active';
+    if (inactiveValues.has(String(v))) return 'inactive';
+    return 'unknown';
+  };
+}
+
 /** OAuth 2.0 client credentials (RFC 6749 §4.4, https://www.rfc-editor.org/rfc/rfc6749#section-4.4). */
 export interface ClientCredentials {
   tokenUrl: string;
@@ -165,16 +179,7 @@ export function createHttpDirectoryProvider(options: HttpDirectoryOptions): Dire
     }
   };
   const f = options.fields ?? {};
-  const activeValues = new Set((f.activeValues ?? ['true', 'active', 'ACTIVE', '1']).map(String));
-  const inactiveValues = new Set((f.inactiveValues ?? ['false', 'inactive', 'INACTIVE', '0']).map(String));
-  // A missing or structured value is unknown, never inactive: a path typo must not mark everybody as a leaver.
-  const activityOf = (v: unknown): DirectoryActivity => {
-    if (v === undefined || v === null || typeof v === 'object') return 'unknown';
-    if (typeof v === 'boolean') return v ? 'active' : 'inactive';
-    if (activeValues.has(String(v))) return 'active';
-    if (inactiveValues.has(String(v))) return 'inactive';
-    return 'unknown';
-  };
+  const activityOf = activityReader(f);
   const str = (v: unknown) => (v === undefined || v === null || typeof v === 'object' ? undefined : String(v));
 
   return directoryFromLookup('http', async email => {

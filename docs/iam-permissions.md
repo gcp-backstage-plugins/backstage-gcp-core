@@ -31,6 +31,13 @@ included, and Google's [best practices](https://docs.cloud.google.com/iam/docs/b
 avoid it when the service account can do the task itself. No key file either. To verify on a real account: that the
 custom role above is enough for the two methods, the deleted users included.
 
+## LDAP directory (`directory.mode: ldap`)
+
+No Google Cloud permission. A **read-only** bind account that can search `baseDn` (and `departed.baseDn`) and read
+only the mapped attributes and the filtered ones; it must see **every** person, or the ones it cannot see read as not
+found. Its password comes from an environment variable (`bindPassword`, secret). Network: the LDAPS port (636) or the
+LDAP port (389, StartTLS) from the backend to the server.
+
 Not needed by gcp-core: any `setIamPolicy`, any write on projects, any key creation. Third-party systems (Jira, GitLab,
 GitHub, the HTTP directory, SMTP) use the tokens of `templates/app-config.example.yaml`, from environment variables;
 give each the narrowest scope its mode needs (for example a GitLab project access token with `api` on the GitOps

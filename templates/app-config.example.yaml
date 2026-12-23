@@ -89,7 +89,24 @@ gcpCore:
     token: ${GITOPS_TOKEN}
     defaultBranch: main
   directory:
-    mode: catalog # catalog | http | google-workspace | simulated
+    mode: catalog # catalog | http | google-workspace | ldap | simulated
+    ldap: # LDAPS or StartTLS only, certificate always verified
+      url: ldaps://ldap.example.com:636
+      # startTls: true # with an ldap:// URL
+      # ca: { $file: ./ldap-ca.pem } # private CA
+      bindDn: cn=backstage-reader,ou=services,dc=example,dc=com # read-only account
+      bindPassword: ${LDAP_BIND_PASSWORD}
+      baseDn: ou=people,dc=example,dc=com
+      filter: (mail={email})
+      # departed:
+      #   baseDn: ou=departed,dc=example,dc=com
+      fields:
+        active: <status-attribute>
+        activeValues: [active]
+        inactiveValues: [terminated]
+        attributes:
+          roleCode: employeeType
+      timeoutMs: 10000
     googleWorkspace: # Admin SDK Directory API, read only; admin role on the service account (docs/iam-permissions.md)
       customerId: <workspace-customer-id>
       domains: [example.com] # every domain and alias domain of the account
