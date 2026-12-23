@@ -175,6 +175,27 @@ for group reads.
     Before this version an unlisted value was `inactive` when `inactiveValues` was absent. The account exposes it as
     `activity` (`active` / `inactive` / `unknown`; the former boolean `active` was replaced by it): gate purges on
     `isConfirmedInactive`.
+  - Directory `google-workspace`: the Admin SDK Directory API, read only
+    ([users](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users)). Set `customerId`
+    and `domains` (**every** domain and alias domain of the account: an address elsewhere is an error, because
+    Google could not tell whether that person left), grant the admin role
+    ([`docs/iam-permissions.md`](docs/iam-permissions.md)) and enable the Admin SDK API on the project.
+    - `suspended` (by an administrator or by Google) is `inactive`; `archived` is `archivedAs` (default `unknown`).
+    - A user absent from `users.get` is searched in the deleted users (all pages, kept 60 s): found = `inactive`.
+      Google documents [20 days](https://knowledge.workspace.google.com/admin/users/restore-a-recently-deleted-user)
+      to restore a deleted user; how long `users.list?showDeleted=true` lists one is **to verify** on your account.
+      An older deletion reads `unknown` from `getActivity` and `undefined` from `getAccount`, as an address that
+      never existed does: a consumer may apply its own rule (the GCA license manager treats it as a confirmed
+      leaver).
+    - Never "not found": a permission, quota or network failure, a listing that cannot be read to its end, two
+      deleted accounts for one address, an address outside `domains`. `getAccount` throws, `getActivity` answers
+      `unknown`, and `getAccounts` rejects the whole batch.
+    - Give the role on **every** organizational unit: what the role cannot see may read as absent.
+    - Custom attributes: `customSchemas.<schema>.<field>`; standard ones by path
+      (`organizations.primary.department`; `primary` is the entry flagged so, or the only one).
+    - **Verify on your account before relying on it** (not testable without one): the service account, with the
+      role alone, reads a user, a suspended user and the deleted users with their custom fields; an alias address
+      finds its user; your runtime's ADC token carries the directory scope (otherwise set `serviceAccount`).
 - Frontend: [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx) registers the API of the project picker
   (new frontend system, and the legacy system variant).
 
