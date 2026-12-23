@@ -191,6 +191,11 @@ for group reads.
       deleted accounts for one address, an address outside `domains`. `getAccount` throws, `getActivity` answers
       `unknown`, and `getAccounts` rejects the whole batch.
     - Give the role on **every** organizational unit: what the role cannot see may read as absent.
+    - An address is not a person: when a leaver's address is given to a colleague, as their own or as an alias, it
+      reads as that colleague, `active`, with their attributes. Keep a leaver's address unused while it still holds
+      anything.
+    - With `serviceAccount`, a token that cannot be minted is a configuration or outage error, never "not found";
+      the value must be the account's e-mail address (checked at start).
     - Custom attributes: `customSchemas.<schema>.<field>`; standard ones by path
       (`organizations.primary.department`; `primary` is the entry flagged so, or the only one).
     - **Verify on your account before relying on it** (not testable without one): the service account, with the

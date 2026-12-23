@@ -40,11 +40,18 @@ export function directoryFromLookup(
       const unique = [...new Set(emails.map(normalizeEmail))];
       const out = new Map<string, DirectoryAccount>();
       let next = 0;
+      // One failure rejects the batch: the lookups not started yet are dropped.
+      let failed = false;
       const worker = async () => {
-        while (next < unique.length) {
+        while (!failed && next < unique.length) {
           const email = unique[next++];
-          const account = await get(email);
-          if (account) out.set(email, account);
+          try {
+            const account = await get(email);
+            if (account) out.set(email, account);
+          } catch (err) {
+            failed = true;
+            throw err;
+          }
         }
       };
       await Promise.all(Array.from({ length: Math.min(concurrency, unique.length) }, worker));

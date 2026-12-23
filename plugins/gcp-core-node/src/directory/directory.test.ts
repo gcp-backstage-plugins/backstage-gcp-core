@@ -28,4 +28,21 @@ describe('directory', () => {
     expect([...out.keys()]).toEqual(['a@example.com', 'b@example.com', 'c@example.com']);
     expect(peak).toBeLessThanOrEqual(2);
   });
+
+  it('after a failed lookup, getAccounts starts no other one', async () => {
+    const seen: string[] = [];
+    const d = directoryFromLookup(
+      't',
+      async email => {
+        seen.push(email);
+        await new Promise(r => setTimeout(r, 1));
+        if (email === 'a@example.com') throw new Error('down');
+        return { email, activity: 'active', attributes: {} };
+      },
+      2,
+    );
+    await expect(d.getAccounts(Array.from('abcdefgh', c => `${c}@example.com`))).rejects.toThrow('down');
+    await new Promise(r => setTimeout(r, 30));
+    expect(seen.length).toBeLessThanOrEqual(3);
+  });
 });
