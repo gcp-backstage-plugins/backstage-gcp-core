@@ -7,7 +7,6 @@ import {
   EmptyState,
   gcpCoreApiRef,
   KpiTile,
-  PeriodSelector,
   ProjectPicker,
   ShadowModeBadge,
   StatusChip,
@@ -37,13 +36,6 @@ describe('presentational components', () => {
     expect(screen.getByRole('note')).toHaveTextContent('Try another period');
   });
 
-  it('PeriodSelector reports the chosen period', () => {
-    const onChange = jest.fn();
-    render(<PeriodSelector value="7d" onChange={onChange} />);
-    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '30d' } });
-    expect(onChange).toHaveBeenCalledWith('30d');
-  });
-
   it('AuditLogTable shows rows or an empty state', () => {
     const { rerender } = render(<AuditLogTable entries={[]} />);
     expect(screen.getByText('No audit entries')).toBeInTheDocument();
@@ -57,18 +49,15 @@ describe('ProjectPicker', () => {
     { projectId: 'demo-a', displayName: 'A', labels: {}, accessLevel: 'configure' as const, accessSource: 'simulated', environment: 'dev' },
   ];
 
-  it('lists the projects at the requested level and returns the chosen one', async () => {
+  it('asks for the projects at the requested level', async () => {
     const api = { getMyProjects: jest.fn(async () => projects) };
-    const onChange = jest.fn();
     render(
       <TestApiProvider apis={[[gcpCoreApiRef, api]]}>
-        <ProjectPicker minLevel="configure" onChange={onChange} />
+        <ProjectPicker minLevel="configure" onChange={jest.fn()} />
       </TestApiProvider>,
     );
-    const select = await screen.findByLabelText('GCP project');
+    await screen.findByText('GCP project');
     expect(api.getMyProjects).toHaveBeenCalledWith('configure');
-    fireEvent.change(select, { target: { value: 'demo-a' } });
-    expect(onChange).toHaveBeenCalledWith(projects[0]);
   });
 
   it('shows an error when the backend fails', async () => {

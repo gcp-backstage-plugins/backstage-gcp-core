@@ -1,28 +1,42 @@
-import { cssVar, gcpSuiteTokens, RagStatus } from '../theme';
+import { Badge } from '@backstage/ui';
+import { cssVar, RagStatus } from '../theme';
+import { statusTones } from '../tones';
 
-const LABELS: Record<RagStatus, string> = { red: 'Red', amber: 'Amber', green: 'Green', grey: 'Unknown' };
+const LABELS: Record<RagStatus, string> = {
+  red: 'Red',
+  amber: 'Amber',
+  green: 'Green',
+  grey: 'Unknown',
+};
 
 /** RAG status chip; the text label is always shown (colour is never the only signal). */
 export function StatusChip(props: { status: RagStatus; label?: string }) {
-  const color = cssVar(`rag-${props.status}`, gcpSuiteTokens.rag[props.status]);
+  const tone = statusTones[props.status];
   return (
-    <span
+    <Badge
       role="status"
       data-status={props.status}
+      icon={
+        <span
+          aria-hidden
+          style={{
+            width: 8,
+            height: 8,
+            borderRadius: 4,
+            background: 'currentColor',
+          }}
+        />
+      }
       style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 6,
-        padding: '2px 10px',
-        borderRadius: 999,
-        border: `1px solid ${color}`,
-        color,
-        fontSize: 12,
-        fontWeight: 500,
+        color: cssVar(`rag-${props.status}`, `var(${tone.fg}, currentColor)`),
+        backgroundColor: `var(${tone.bg}, transparent)`,
+        border: '1px solid currentColor',
+        borderRadius: 'var(--bui-radius-full, 999px)',
+        fontSize: 'var(--bui-font-size-2, 12px)',
+        whiteSpace: 'nowrap',
       }}
     >
-      <span aria-hidden style={{ width: 8, height: 8, borderRadius: 4, background: color }} />
       {props.label ?? LABELS[props.status]}
-    </span>
+    </Badge>
   );
 }

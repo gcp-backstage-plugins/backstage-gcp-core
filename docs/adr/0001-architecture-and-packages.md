@@ -39,18 +39,21 @@ Facts (read 2026-12-06):
 Import boundaries are enforced by `yarn lint` (per-package `.eslintrc.js` through `scripts/eslint-import-boundary.cjs`):
 `-common` imports no Backstage backend or frontend package, backend packages never import `-react` or browser-side
 Backstage packages, `-react` never imports a backend package. No legacy `createRouter` wiring; backend code uses the
-New Backend System only. `-react` components are plain React with CSS variables (`--gcp-suite-*`) so they render in
-apps on Material UI v4, v5 or the Backstage UI library alike.
+New Backend System only. `-react` components are built from `@backstage/ui` and its design tokens (amendment of
+2026-12-23, operator decision `ui.backstage-ui`, #98; before it they were plain React with inline styles), and still
+read the CSS variables `--gcp-suite-*` first.
 
 ### Dependency budget
 
 Every runtime dependency beyond `@backstage/*` is justified here; a new one needs an amendment of this ADR.
+`@backstage/ui` is listed too, although it is a Backstage package, because it is a **peer** dependency.
 
 | Dependency | Package | Why |
 |---|---|---|
 | `google-auth-library` | `-node` | Application Default Credentials (WIF, attached service account) with token caching, the official Google client for Node ([repository](https://github.com/googleapis/google-auth-library-nodejs)); the generated `googleapis` clients are not used, to keep the install small (ADR 0002); one suite-wide major, 11.x, which requires Node 22 or later (`docs/DECISIONS.md` `deps.google-auth`) |
 | `knex` | `-node` | Types and query builder of the `coreServices.database` client (Backstage's database service returns a Knex instance, [Database service](https://backstage.io/docs/backend-system/core-services/database)) for the audit, telemetry and advisory-lock helpers |
 | `zod` | `-common`, `-node`, `-backend` | Validation of every API payload (SUITE.md §3) |
+| `@backstage/ui` (peer, `^0.20.0`) | `-react` | The component library of the suite (amendment of 2026-12-23, operator decision `ui.backstage-ui`). `0.20.x` is the version of Backstage release 1.57.4 (`backstage.json`; [release manifest](https://github.com/backstage/versions/blob/main/v1/releases/1.57.4/manifest.json)), already in the tree through `@backstage/core-app-api`. A peer, not a dependency: the app owns the one copy and its style sheet, and a `0.x` caret does not span minors, so a regular dependency would install a second copy beside the app's at the next Backstage release. At that release, the range moves with `backstage.json` |
 | `express`, `express-promise-router` | `-backend` | The router mounted on `coreServices.httpRouter` |
 | `@backstage/catalog-client` | `-node` | `CATALOG_FILTER_EXISTS` for the catalog query of the `backstage-catalog` resolver; part of the Backstage release already in the tree (no new third-party code) |
 | `@backstage/plugin-catalog-node` | `-node`, `-backend` | `catalogServiceRef` for the user identity resolver and the `backstage-catalog` access resolver |

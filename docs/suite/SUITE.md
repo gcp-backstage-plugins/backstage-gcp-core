@@ -84,7 +84,7 @@ gcp-core-node     backend library:
 gcp-core-backend  optional plugin `gcp-core`: REST /api/gcp-core/v1 (my projects, health), used by the shared project
                   picker; registers nothing the other plugins require server-side
 gcp-core-react    frontend library: ProjectPicker, CsvExportButton, AuditLogTable, KpiTile, PeriodSelector,
-                  ShadowModeBadge, StatusChip (RAG), EmptyState; theme tokens of §8
+                  ShadowModeBadge, StatusChip (RAG), EmptyState; theme tokens of §8; built on `@backstage/ui`
 ```
 
 Plugin-specific GCP clients stay in their plugin: Consumer Procurement (GCA), Cloud Billing Budgets and enforcement
@@ -129,6 +129,13 @@ integrating is reported upstream (Fork change, bug or feature form) before any l
 an upstream issue is a defect of the integration.** `HOW_TO_INTEGRATE.md` ends with that step.
 
 ## 8. Visual identity
+
+**Screens** (decision `ui.backstage-ui`): every plugin builds its screens with `@backstage/ui`, the official Backstage
+component library, and the kit `gcp-core-react`. No hand-made control where the library or the kit has one (no raw
+`<button>`, `<select>`, `<input>`, `<table>` or `<dialog>`); colours, spacing, type and radii come from the
+`--bui-*` design tokens, so that light and dark follow the portal. Text reaches WCAG AA contrast in both themes.
+`@backstage/ui` is a peer dependency of a frontend package (the app owns the one copy). The accents below identify
+the plugins in banners and diagrams; they are not text colours.
 
 One family, one accent per plugin. Dark background `#121417`, text `#E6E6E6`, Backstage teal `#9BF0E1` as the suite
 accent, Roboto / Roboto Mono for banners, **Excalifont** for diagrams (Excalidraw sources versioned, `.svg` exported).

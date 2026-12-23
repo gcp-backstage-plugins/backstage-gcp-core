@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { Select } from '@backstage/ui';
 
 /** A selectable reporting period. */
 export interface Period {
@@ -21,18 +21,14 @@ export function PeriodSelector(props: {
   periods?: Period[];
   label?: string;
 }) {
-  const id = useId();
   const periods = props.periods ?? DEFAULT_PERIODS;
   return (
-    <label htmlFor={id} style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
-      {props.label ?? 'Period'}
-      <select id={id} value={props.value} onChange={e => props.onChange(e.target.value)}>
-        {periods.map(p => (
-          <option key={p.id} value={p.id}>
-            {p.label}
-          </option>
-        ))}
-      </select>
-    </label>
+    <Select
+      label={props.label ?? 'Period'}
+      options={periods.map(p => ({ value: p.id, label: p.label }))}
+      value={props.value}
+      onChange={key => props.onChange(String(key))}
+      style={{ width: '100%', maxWidth: 240 }}
+    />
   );
 }

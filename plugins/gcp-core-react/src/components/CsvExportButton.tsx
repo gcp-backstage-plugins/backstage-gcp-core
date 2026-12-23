@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { Button, Flex, Text } from '@backstage/ui';
 import { fetchApiRef, useApi } from '@backstage/core-plugin-api';
+import { statusTones } from '../tones';
 
 /**
  * Downloads a server-side CSV export (all matching rows, SUITE §5 "CSV"). The backend builds the file with
@@ -8,7 +10,7 @@ import { fetchApiRef, useApi } from '@backstage/core-plugin-api';
 export function CsvExportButton(props: { url: string; filename: string; label?: string }) {
   const fetchApi = useApi(fetchApiRef);
   const [state, setState] = useState<'idle' | 'busy' | 'error'>('idle');
-  const onClick = async () => {
+  const onPress = async () => {
     setState('busy');
     try {
       const res = await fetchApi.fetch(props.url);
@@ -26,11 +28,15 @@ export function CsvExportButton(props: { url: string; filename: string; label?: 
     }
   };
   return (
-    <span>
-      <button type="button" onClick={onClick} disabled={state === 'busy'}>
-        {state === 'busy' ? 'Exporting…' : (props.label ?? 'Export CSV')}
-      </button>
-      {state === 'error' && <span role="alert"> Export failed, try again.</span>}
-    </span>
+    <Flex align="center" gap="2" style={{ display: 'inline-flex', flexWrap: 'wrap' }}>
+      <Button variant="secondary" onPress={onPress} isPending={state === 'busy'}>
+        {state === 'busy' ? 'Exporting…' : props.label ?? 'Export CSV'}
+      </Button>
+      {state === 'error' && (
+        <Text role="alert" variant="body-medium" style={{ color: `var(${statusTones.red.fg}, currentColor)` }}>
+          Export failed, try again.
+        </Text>
+      )}
+    </Flex>
   );
 }

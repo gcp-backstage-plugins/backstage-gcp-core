@@ -1,14 +1,15 @@
 import { SUITE_THEME } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 
 /**
- * Theme tokens of the suite (SUITE §8). Components use them as CSS custom properties with these values as
- * fallbacks, so an adopter's Backstage theme can override `--gcp-suite-*` without forking.
+ * Theme tokens of the suite (SUITE §8). Type and shape follow the `@backstage/ui` tokens of the running app, with the
+ * former values as fallbacks; colours stay the brand palette of the suite. Components read `--gcp-suite-*` first, so
+ * an adopter can still re-theme them without forking.
  */
 export const gcpSuiteTokens = {
   ...SUITE_THEME,
-  fontFamily: 'Roboto, "Helvetica Neue", Arial, sans-serif',
-  monoFontFamily: '"Roboto Mono", monospace',
-  radius: '8px',
+  fontFamily: 'var(--bui-font-regular, Roboto, "Helvetica Neue", Arial, sans-serif)',
+  monoFontFamily: 'var(--bui-font-monospace, "Roboto Mono", monospace)',
+  radius: 'var(--bui-radius-3, 8px)',
 } as const;
 
 /** Red/amber/green status plus grey for unknown. */
