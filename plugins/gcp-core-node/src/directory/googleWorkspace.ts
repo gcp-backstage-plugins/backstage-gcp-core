@@ -119,8 +119,24 @@ export function createGoogleWorkspaceDirectoryProvider(options: GoogleWorkspaceD
   // The default projection (`basic`) carries no custom schema field (users.get, `projection`).
   const projection: Record<string, string> = schemas.length ? { projection: 'custom', customFieldMask: schemas.join(',') } : {};
 
+  // The token step is not the lookup: whatever it fails with, it must not read as an answer about the address.
+  const auth: GcpAuth = {
+    mode: options.auth.mode,
+    quotaProject: options.auth.quotaProject,
+    getAccessToken: () => options.auth.getAccessToken(),
+    async getRequestHeaders() {
+      try {
+        return await options.auth.getRequestHeaders();
+      } catch (err) {
+        const code = (err as GcpCoreError).code;
+        if (code === 'CONFIG_INVALID' || code === 'UPSTREAM_UNAVAILABLE' || code === 'UPSTREAM_ERROR') throw err;
+        const permanent = code === 'NOT_FOUND' || code === 'FORBIDDEN';
+        throw new GcpCoreError(permanent ? 'CONFIG_INVALID' : 'UPSTREAM_UNAVAILABLE', 'google-workspace directory: no access token');
+      }
+    },
+  };
   const http = createGcpHttpClient({
-    auth: options.auth,
+    auth,
     fetch: quotaAware(options.fetch ?? ((url, init) => fetch(url, init) as any)),
     sleep: options.sleep,
     telemetry: options.telemetry,
@@ -132,7 +148,10 @@ export function createGoogleWorkspaceDirectoryProvider(options: GoogleWorkspaceD
     try {
       return await http.request<unknown>({ url, query, target: 'directory', operation });
     } catch (err) {
-      if ((err as GcpCoreError).code !== 'FORBIDDEN') throw err;
+      const { code } = err as GcpCoreError;
+      // Only users.get can say that an address has no user.
+      if (code === 'NOT_FOUND' && operation !== 'users.get') throw invalid(`${operation} answered not found`);
+      if (code !== 'FORBIDDEN') throw err;
       throw new GcpCoreError(
         'CONFIG_INVALID',
         `google-workspace directory: ${operation} refused. Check that the service account has an admin role with the ` +

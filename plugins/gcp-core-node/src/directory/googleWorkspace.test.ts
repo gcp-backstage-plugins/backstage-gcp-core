@@ -1,5 +1,6 @@
 import { ConfigReader } from '@backstage/config';
 import { mockServices } from '@backstage/backend-test-utils';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { fakeWorkspace, googleError } from '../__testUtils__/fakeWorkspace';
 import { createSimulatedAuth } from '../auth/adc';
 import { createInMemoryTelemetryRecorder } from '../helpers/telemetry';
@@ -108,6 +109,25 @@ describe('google-workspace directory', () => {
     expect(await d.getActivity('alice@example.com')).toBe(activity);
   });
 
+  it('a non-editable alias of a deleted user is inactive', async () => {
+    const api = fakeWorkspace({ deleted: [{ ...gone, nonEditableAliases: ['gone@alias.example.com'] }] });
+    expect(await directory(api, { domains: ['example.com', 'alias.example.com'] }).getActivity('gone@alias.example.com')).toBe('inactive');
+  });
+
+  it('a failure of any credentials is not "not found", even while the deleted users are cached', async () => {
+    let fail = false;
+    const auth = createSimulatedAuth();
+    const headers = auth.getRequestHeaders.bind(auth);
+    auth.getRequestHeaders = async () => {
+      if (fail) throw new GcpCoreError('NOT_FOUND', 'token not found');
+      return headers();
+    };
+    const d = directory(fakeWorkspace(), { auth });
+    expect(await d.getAccount('nobody@example.com')).toBeUndefined();
+    fail = true;
+    await neverALeaver(d, 'nobody@example.com', { code: 'CONFIG_INVALID' });
+  });
+
   it('a deleted user is inactive, with its attributes, even on a later page', async () => {
     const api = fakeWorkspace({ deleted: [{ id: '7', primaryEmail: 'x@example.com' }, { id: '8', primaryEmail: 'y@example.com' }, gone], pageSize: 1 });
     expect(await directory(api).getAccount('gone@example.com')).toEqual({
@@ -159,6 +179,7 @@ describe('google-workspace directory', () => {
     ['users.get with an empty body', onGet({ status: 200 })],
     ['the deleted list 403', onList(googleError(403, 'forbidden'))],
     ['the deleted list 404', onList({ status: 404 })],
+    ['users.get 401', onGet({ status: 401 })],
     ['the deleted list 503', onList({ status: 503 })],
     ['the deleted list with an empty body', onList({ status: 200 })],
     ['the deleted list of another kind', onList({ status: 200, body: { message: 'sign in' } })],
@@ -270,7 +291,7 @@ describe('google-workspace directory: wiring', () => {
   it('with serviceAccount, mints the token of that account for the scope through IAM Credentials', async () => {
     const api = fakeWorkspace({ users: [alice] });
     const bodies: unknown[] = [];
-    const sa = '<service-account-email>';
+    const sa = 'reader@example.com';
     let minted = 0;
     const core = build({ googleWorkspace: { ...googleWorkspace, serviceAccount: sa } }, async (url, init) => {
       if (new URL(url).hostname !== 'iamcredentials.googleapis.com') return api.fetch(url, init);
@@ -287,6 +308,77 @@ describe('google-workspace directory: wiring', () => {
     ]);
     expect(api.seen[0].headers.authorization).toBe('Bearer sa-token');
     expect(tokens).toEqual([{ scopes: ['https://www.googleapis.com/auth/cloud-platform'] }]);
+  });
+
+  const saWiring = (token: () => { status: number; json?: unknown }) => {
+    const api = fakeWorkspace({ users: [alice] });
+    let mints = 0;
+    const core = build({ googleWorkspace: { ...googleWorkspace, serviceAccount: 'reader@example.com' } }, async (url, init) => {
+      if (new URL(url).hostname !== 'iamcredentials.googleapis.com') return api.fetch(url, init);
+      mints++;
+      const { status, json } = token();
+      return { status, ok: status < 300, text: async () => (json === undefined ? '' : JSON.stringify(json)) };
+    });
+    return { core, api, mints: () => mints };
+  };
+  const minted = (lifetimeMs: number) => ({ status: 200, json: { accessToken: 'sa-token', expireTime: new Date(Date.now() + lifetimeMs).toISOString() } });
+
+  it.each([400, 401, 403, 404, 409, 410, 429, 500, 503])('a %i from the token step is never "not found"', async status => {
+    const { core, api } = saWiring(() => ({ status }));
+    const error = await core.directory.getAccount('alice@example.com').then(
+      value => {
+        throw new Error(`expected an error, got ${JSON.stringify(value)}`);
+      },
+      e => e,
+    );
+    expect(['CONFIG_INVALID', 'UPSTREAM_UNAVAILABLE', 'UPSTREAM_ERROR']).toContain(error.code);
+    expect(await core.directory.getActivity('alice@example.com')).toBe('unknown');
+    await expect(core.directory.getAccounts(['alice@example.com'])).rejects.toThrow();
+    expect(api.seen).toEqual([]);
+  });
+
+  it('a token renewal answering 404 while the deleted users are cached is not a departure', async () => {
+    let answer = minted(3600_000);
+    const { core } = saWiring(() => answer);
+    const start = Date.now();
+    expect(await core.directory.getAccount('nobody@example.com')).toBeUndefined();
+    answer = { status: 404 } as never;
+    // The token is past its lifetime, the list of deleted users (60 s) is re-read by the same clock: freeze it between.
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(start + 3599_000);
+    try {
+      await expect(core.directory.getAccount('alice@example.com')).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each([403, 401])('a %i from the token step names the missing IAM role, not the Workspace one', async status => {
+    const { core } = saWiring(() => ({ status }));
+    const error = await core.directory.getAccount('alice@example.com').catch(e => e);
+    expect(error.code).toBe('CONFIG_INVALID');
+    expect(error.message).toMatch(/roles\/iam\.serviceAccountTokenCreator/);
+    expect(error.message).not.toMatch(/admin role|reader@/);
+  });
+
+  it('a token is shared by concurrent lookups and minted again 60 s before it expires', async () => {
+    const start = Date.now();
+    const { core, mints } = saWiring(() => minted(3600_000));
+    await Promise.all([core.directory.getAccount('alice@example.com'), core.directory.getAccount('alice@example.com')]);
+    expect(mints()).toBe(1);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(start + 3500_000);
+    try {
+      await core.directory.getAccount('alice@example.com');
+      expect(mints()).toBe(1);
+      clock.mockReturnValue(start + 3590_000);
+      await core.directory.getAccount('alice@example.com');
+      expect(mints()).toBe(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(['reader', 'projects/x/serviceAccounts/reader'])('refuses at start a serviceAccount that is no e-mail address (%j)', serviceAccount => {
+    expect(() => build({ googleWorkspace: { ...googleWorkspace, serviceAccount } }, fakeWorkspace().fetch)).toThrow(/serviceAccount/);
   });
 
   it('is refused at start without its settings', () => {
