@@ -133,6 +133,13 @@ export interface Config {
       /** @visibility secret */
       token?: string;
       defaultBranch?: string;
+      autoMerge?: {
+        /**
+         * Environments where a plugin may ask the forge to merge its change request. Default: none. Where the forge
+         * has no rule that holds it, the change merges without any human review.
+         */
+        environments?: string[];
+      };
     };
     directory?: {
       mode?: 'catalog' | 'http' | 'google-workspace' | 'ldap' | 'simulated';

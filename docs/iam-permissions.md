@@ -31,6 +31,17 @@ included, and Google's [best practices](https://docs.cloud.google.com/iam/docs/b
 avoid it when the service account can do the task itself. No key file either. To verify on a real account: that the
 custom role above is enough for the two methods, the deleted users included.
 
+## GitOps auto-merge (`gitops.autoMerge.environments`, off by default)
+
+Only for the environments listed. The token is the one that opens the change requests; what auto-merge adds:
+
+| Forge | Permission | Why |
+|---|---|---|
+| GitLab | the token's identity may merge into the target branch (protected branch, **Allowed to merge**); scope `api` | [`PUT …/merge_requests/:iid/merge`](https://docs.gitlab.com/api/merge_requests/#merge-a-merge-request), plus reading [the version](https://docs.gitlab.com/api/version/) |
+| GitHub | write access to the repository (**Contents** and **Pull requests**: read and write); **Metadata**: read | [`enablePullRequestAutoMerge`](https://docs.github.com/en/graphql/reference/mutations#enablepullrequestautomerge) and [the rules of the base branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch) |
+
+Do not give the token a role that may bypass approval rules or rulesets: auto-merge needs none.
+
 ## LDAP directory (`directory.mode: ldap`)
 
 No Google Cloud permission. A **read-only** bind account that can search `baseDn` (and `departed.baseDn`) and read

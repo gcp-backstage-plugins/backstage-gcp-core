@@ -83,6 +83,12 @@ export interface GitOpsChangeResult {
   files: Array<{ path: string; before?: string; after: string | null }>;
   /** Non-fatal problems after the change request was opened (e.g. labels not applied). */
   warnings?: string[];
+  /**
+   * Set only when auto-merge was asked for and the change request was opened (or `not_allowed`). `enabled`: the forge
+   * accepted to merge it once its own rules are met; `unsupported_or_blocked`: it stays open for a manual merge;
+   * `not_allowed`: the operator switch is off for this environment, the forge was not asked.
+   */
+  autoMerge?: 'enabled' | 'unsupported_or_blocked' | 'not_allowed';
 }
 
 /** CI pipeline state of a change request, normalised across providers. */

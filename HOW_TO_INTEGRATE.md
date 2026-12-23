@@ -133,6 +133,23 @@ for group reads.
   - Every configured URL must be `https://` without credentials (`http://localhost` is accepted outside
     production); redirects are never followed, so configure the final URL. The shared client refuses any other URL
     at call time too, and `GcpCoreService.http` sends the backend's Google token to `https://*.googleapis.com` only.
+  - **GitOps auto-merge** (off by default). `gcpCore.gitops.autoMerge.environments` lists the environments where a
+    plugin may ask the forge to merge its change request (`autoMerge: true` with `environment`, matched exactly).
+    **A change may then merge without any human review**: the forge applies its own rules and nothing more. The result
+    says `enabled`, `unsupported_or_blocked` (the change request stays open, with a warning that says why) or
+    `not_allowed` (the switch; the forge is not asked). A provider you override must honour the field itself; one that
+    ignores it is reported as `unsupported_or_blocked`. In shadow mode nothing is written.
+    - **GitLab** (17.11 or later): the merge request is merged when its merge checks pass (pipeline, approvals,
+      threads…), at once if they already do; with no required approval, nobody has to read it. gcp-core asks only once
+      the merge request has a pipeline (it waits about 10 seconds), so a project without merge request or branch
+      pipelines is never merged automatically. Turn on **Pipelines must succeed** and the approval rules you need
+      ([auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)). GitLab cancels the request
+      when a new commit is pushed to the branch.
+    - **GitHub**: needs **Allow auto-merge** on the repository, and a **ruleset** on the base branch that requires at
+      least one approval and dismisses stale approvals on push; a classic branch protection rule is not read, so it
+      does not count. A person therefore approves every change merged this way, a later commit included. Without that
+      ruleset, or when the pull request can already be merged, it stays open. The merge method asked for is a merge
+      commit: a repository that forbids it keeps the pull request open.
   - ITSM tickets and GitOps change requests: the fields a plugin sets itself (`plugin`, `action`, `projectId`,
     `actorEmail`, and the optional `projectId` of a change request) must have a strict format (kebab-case plugin id,
     dotted action, Google Cloud project id, normalised e-mail); they are written byte for byte (project ids such as

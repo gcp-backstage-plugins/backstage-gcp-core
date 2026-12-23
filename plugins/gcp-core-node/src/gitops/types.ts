@@ -39,6 +39,14 @@ export interface GitOpsChangeRequestInput {
    * title is treated as user text.
    */
   projectId?: string;
+  /**
+   * Ask the forge to merge the change request once its own approval and pipeline rules are met (default false). Ask it
+   * only for a low-risk change: when the forge has no rule that holds it, a person may never review it. Honoured only
+   * when the operator allows `environment` (`gcpCore.gitops.autoMerge.environments`).
+   */
+  autoMerge?: boolean;
+  /** The environment the change is about, matched exactly against the operator's list; required for `autoMerge`. */
+  environment?: string;
 }
 
 /** A file read with its version. */

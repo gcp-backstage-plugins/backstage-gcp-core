@@ -56,6 +56,7 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       return {
         status: 'opened',
         files,
+        ...(input.autoMerge ? { autoMerge: 'enabled' as const } : {}),
         changeRequest: {
           repository: input.repository,
           id,
