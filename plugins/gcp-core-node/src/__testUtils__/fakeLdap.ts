@@ -63,7 +63,9 @@ function children(node: Node): Node[] {
 
 function tlv(tag: number, ...parts: Array<Buffer | string>): Buffer {
   const value = Buffer.concat(parts.map(p => (typeof p === 'string' ? Buffer.from(p) : p)));
-  const head = value.length < 0x80 ? Buffer.from([tag, value.length]) : Buffer.from([tag, 0x82, value.length >> 8, value.length & 0xff]);
+  if (value.length < 0x80) return Buffer.concat([Buffer.from([tag, value.length]), value]);
+  const head = Buffer.from([tag, 0x84, 0, 0, 0, 0]);
+  head.writeUInt32BE(value.length, 2);
   return Buffer.concat([head, value]);
 }
 
@@ -120,6 +122,13 @@ export interface FakeLdapOptions {
   referral?: (base: string) => boolean;
   /** Close the connection after this step, instead of waiting for the next request. */
   closeAfter?: 'bind' | 'startTls';
+  /**
+   * Extra clear bytes in the same write as the StartTLS answer: the beginning of a successful bind response to
+   * message 3, sized so that the bind refusal the server sends later would complete it.
+   */
+  unfinishedBindAfterStartTls?: boolean;
+  /** Bytes of one attribute value sent for each search, before its result. */
+  floodSearch?: number;
   /** Never answer this step. */
   silentOn?: 'bind' | 'search' | 'tlsHandshake';
 }
@@ -162,6 +171,9 @@ export async function fakeLdap(options: FakeLdapOptions): Promise<FakeLdap> {
         const attributes = children(parts[7]).map(a => a.value.toString());
         searches.push({ base, filter, attributes });
         if (options.silentOn === 'search') return;
+        if (options.floodSearch) {
+          send(tlv(0x64, tlv(0x04, `cn=big,${base}`), tlv(0x30, tlv(0x30, tlv(0x04, 'mail'), tlv(0x31, tlv(0x04, Buffer.alloc(options.floodSearch, 'a')))))));
+        }
         for (const entry of options.entries ?? []) {
           if (!entry.dn.toLowerCase().endsWith(base.toLowerCase()) || !matches(entry, filter)) continue;
           const attrs = attributes.flatMap(a => (valuesOf(entry, a).length ? [tlv(0x30, tlv(0x04, a), tlv(0x31, ...valuesOf(entry, a).map(v => tlv(0x04, v))))] : []));
@@ -171,7 +183,16 @@ export async function fakeLdap(options: FakeLdapOptions): Promise<FakeLdap> {
         send(result(0x65, options.searchCode?.(base) ?? 0));
       } else if (op.tag === 0x77) {
         const code = mode === 'starttls' ? (options.startTlsCode ?? 0) : 2;
-        send(result(0x78, code));
+        if (options.unfinishedBindAfterStartTls) {
+          const refusal = tlv(0x30, tlv(0x02, Buffer.from([3])), result(0x61, options.bindCode ?? 0));
+          const fields = Buffer.concat([tlv(0x0a, Buffer.from([0])), tlv(0x04), Buffer.from([0x04, refusal.length])]);
+          const bind = Buffer.concat([Buffer.from([0x61, fields.length + refusal.length]), fields]);
+          const id3 = tlv(0x02, Buffer.from([3]));
+          const unfinished = Buffer.concat([Buffer.from([0x30, id3.length + bind.length + refusal.length]), id3, bind]);
+          socket.write(Buffer.concat([tlv(0x30, tlv(0x02, id.value), result(0x78, code)), unfinished]));
+        } else {
+          send(result(0x78, code));
+        }
         if (code !== 0) return;
         if (options.closeAfter === 'startTls') {
           // Complete the handshake, then drop the connection before the bind arrives.

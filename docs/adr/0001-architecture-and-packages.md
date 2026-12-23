@@ -57,23 +57,33 @@ Every runtime dependency beyond `@backstage/*` is justified here; a new one need
 | `nodemailer` | `-node` | The `smtp` notification provider builds its transport from configuration ([nodemailer SMTP transport](https://nodemailer.com/smtp/)); no runtime dependency of its own, MIT-0, types included. Amendment of 2026-12-06, operator decision #29 |
 | `@backstage/plugin-notifications-node` | `-node` | `notificationService`, attached by the default service factory for the `backstage-notifications` provider ([Notifications](https://backstage.io/docs/notifications/)); part of the Backstage release. Amendment of 2026-12-06, operator decision #29 |
 
-| `ldapts` (**PROPOSED**, not accepted until the operator confirms it) | `-node` | The `ldap` directory: LDAP client with LDAPS and StartTLS (issue #90); see the amendment below |
+| `ldapts` ^9.3.11 | `-node` | The `ldap` directory: LDAP client with LDAPS and StartTLS (issue #90); accepted by the operator on 2026-12-23, see the amendment below |
 
-#### Proposed amendment: `ldapts` (2026-12-23, #90)
+#### Amendment of 2026-12-23: `ldapts` (#90)
 
-**Status: PROPOSED.** Adding a dependency needs the operator's confirmation.
-
-Read on the npm registry and in the published package ([repository](https://github.com/ldapts/ldapts)):
+**Status: ACCEPTED** by the operator on 2026-12-23, with the 7-day age gate waived for `ldapts@9.3.11` only
+(`docs/DECISIONS.md` `deps.ldapts`).
 
 - **Why a dependency**: LDAP is a binary protocol (BER, [RFC 4511](https://www.rfc-editor.org/rfc/rfc4511)); writing
   a client is more code and more risk than using one.
-- **Licence** MIT. **Engines** Node 22 or later, inside the repository's range.
+- **Source**: [repository](https://github.com/ldapts/ldapts). **Licence** MIT. **Engines** Node 22 or later, inside the repository's range.
 - **Transitive dependencies**: one, `strict-event-emitter-types` 2.0.0 (type declarations only).
 - **Maintenance**: releases in September, November and December 2026; one npm maintainer (a risk to accept).
-- **Version and age**: the lockfile holds 9.3.6 (published 2026-11-25). 9.3.7 to 9.3.11 (2026-12-22) are still under
-  the 7-day age gate; they harden StartTLS. gcp-core does not rely on those fixes: it allows one connection per
-  lookup, so the client cannot reconnect without TLS or without its bind (tested with 9.3.6 and 9.3.11).
 - **Alternatives**: `ldapjs` is marked decommissioned on npm; no `node:` module speaks LDAP.
+- **Why 9.3.11** (published 2026-12-22): 9.3.7 to 9.3.11 fix the StartTLS upgrade, and gcp-core relies on those fixes
+  in StartTLS mode. LDAPS does not use that code. The one-connection rule of the provider is kept on top of them.
+  Remove the entry of `npmPreapprovedPackages` in `.yarnrc.yml` after 2026-12-29.
+
+The age gate protects against a compromised release, so 9.3.11 was compared with 9.3.6 on 2026-12-23:
+
+| Check | Result |
+|---|---|
+| Files of the two published packages | 115 in both, same names; 10 differ: `README.md`, `package.json`, four built files in `dist/`, `src/Client.ts`, `src/MessageParser.ts`, `src/StatusCodeParser.ts`, `src/errors/resultCodeErrors/MoreResultsToReturnError.ts` |
+| Every file outside `dist/` against the tag `v9.3.11` (and `v9.3.6`) of the repository | 111 compared for each version, 0 differ (`package.json` included) |
+| `dist/` | Not rebuilt from source. Its differences were read: they follow the `src/` changes, plus hexadecimal literals written as such; same imports (`node:assert`, `crypto`, `events`, `net`, `tls`, `util`); no `eval`, `Function`, child process, environment read or URL |
+| Dependencies and install scripts | `dependencies` unchanged; no `preinstall`, `install` or `postinstall` (`prepare` does not run for a registry package); only development dependencies and the package manager version changed |
+| Registry integrity and signature | SHA-512 of both tarballs equals the registry's; the npm registry signature verifies for both |
+| Provenance | SLSA v1 attestation of 9.3.11: same SHA-512, built by `.github/workflows/release.yml` of `ldapts/ldapts` on `main` from commit `d53d130`, which differs from the tag only by the version number and the changelog. Its signature verifies with the certificate of the bundle; the certificate chain to the Sigstore root was **not** verified (root not reachable from the session) |
 
 An adopter can still inject its own transport (`overrides.smtpTransport`) or notification provider (`overrides.notifications`).
 

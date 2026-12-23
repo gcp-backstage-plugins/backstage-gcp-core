@@ -48,17 +48,58 @@ const KEY = 'gcpCore.directory.ldap';
 const DEFAULT_FILTER = '(mail={email})';
 const configError = (what: string) => new GcpCoreError('CONFIG_INVALID', `${KEY}${what}`);
 
-/** A DN folded for comparison: case and the blanks around separators. */
-const foldDn = (dn: string) => dn.trim().toLowerCase().replace(/\s*([,=])\s*/g, '$1');
-
-/** True when `dn` is `base` or below it (both folded). A separator escaped with `\` (RFC 4514 §2.4) is part of a value. */
-function isUnder(dn: string, base: string): boolean {
-  if (dn === base) return true;
-  if (!dn.endsWith(`,${base}`)) return false;
-  let escapes = 0;
-  for (let i = dn.length - base.length - 2; i >= 0 && dn[i] === '\\'; i--) escapes++;
-  return escapes % 2 === 0;
+/**
+ * The RDNs of a DN (RFC 4514), compared by value: lower case, blanks around separators dropped, and every escape
+ * (`\,` or `\2c`) written one way, so that an escaped separator stays part of its value.
+ */
+function parseDn(dn: string): string[] {
+  const rdns: string[] = [];
+  let rdn = '';
+  let blanks = '';
+  let bytes: number[] = [];
+  const literal = (text: string) => text.replace(/[\\,+= ]/g, c => `\\${c}`);
+  const flush = () => {
+    if (bytes.length) rdn += blanks + literal(Buffer.from(bytes).toString('utf8'));
+    if (bytes.length) blanks = '';
+    bytes = [];
+  };
+  for (let i = 0; i < dn.length; i++) {
+    const hex = dn[i] === '\\' ? /^[0-9a-f]{2}/i.exec(dn.slice(i + 1, i + 3)) : null;
+    if (hex) {
+      bytes.push(parseInt(hex[0], 16));
+      i += 2;
+      continue;
+    }
+    flush();
+    const c = dn[i];
+    if (c === ' ') {
+      // Kept only between two characters of a value.
+      if (rdn && !/(^|[^\\])[=+]$/.test(rdn)) blanks += c;
+    } else if (c === ',' || c === '+' || c === '=') {
+      blanks = '';
+      if (c === ',') {
+        rdns.push(rdn);
+        rdn = '';
+      } else {
+        rdn += c;
+      }
+    } else {
+      rdn += blanks + (c === '\\' ? literal(dn[++i] ?? '') : c);
+      blanks = '';
+    }
+  }
+  flush();
+  return [...rdns, rdn].map(r => r.toLowerCase());
 }
+
+/** True when `dn` is `base` or below it. */
+function isUnder(dn: string[], base: string[]): boolean {
+  const offset = dn.length - base.length;
+  return offset >= 0 && base.every((rdn, i) => dn[offset + i] === rdn);
+}
+
+/** More than this from a server on one connection is cut off. */
+const MAX_RECEIVED_BYTES = 5 * 1024 * 1024;
 
 /** `{email}` replaced by the address, escaped as RFC 4515 §3 requires. */
 const filterFor = (template: string, email: string) => template.replaceAll('{email}', () => Filter.escape(email));
@@ -124,13 +165,17 @@ export function createLdapDirectoryProvider(options: LdapDirectoryOptions): Dire
     }
     if (!valid) throw configError(`${key}.filter must be an LDAP filter (RFC 4515) containing {email}`);
   }
-  const departedBase = options.departed && foldDn(options.departed.baseDn);
-  if (departedBase !== undefined && (!departedBase || isUnder(foldDn(options.baseDn), departedBase))) {
+  const departedBase = options.departed?.baseDn.trim() ? parseDn(options.departed.baseDn) : undefined;
+  if (options.departed && (!departedBase || isUnder(parseDn(options.baseDn), departedBase))) {
     throw configError('.departed.baseDn must be set and must not be baseDn or contain it');
   }
 
   const fields = options.fields ?? {};
-  const activityOf = activityReader(fields);
+  // TRUE and FALSE are how LDAP writes a Boolean (RFC 4517 §3.3.3).
+  const activityOf = activityReader({
+    activeValues: fields.activeValues ?? ['TRUE', 'true', 'active', 'ACTIVE', '1'],
+    inactiveValues: fields.inactiveValues ?? ['FALSE', 'false', 'inactive', 'INACTIVE', '0'],
+  });
   const displayName = fields.displayName ?? 'displayName';
   const wanted = [displayName, fields.managerEmail, fields.active, ...Object.values(fields.attributes ?? {})].filter((a): a is string => !!a);
   // "1.1" asks for no attribute (RFC 4511 §4.5.1.8); an empty list would ask for all of them.
@@ -150,10 +195,23 @@ export function createLdapDirectoryProvider(options: LdapDirectoryOptions): Dire
 
   const connect = () => {
     let socket: net.Socket | undefined;
+    const state = { connected: false };
+    // Bounds what a server, or whoever answers for it, can make the backend buffer.
+    const watch = <S extends net.Socket>(s: S): S => {
+      let received = 0;
+      s.on('data', (chunk: Buffer) => {
+        received += chunk.length;
+        if (received > MAX_RECEIVED_BYTES) s.destroy();
+      });
+      return s;
+    };
     // One connection only: ldapts reconnects by itself, without the bind and, after StartTLS, without TLS.
-    const once = <S extends net.Socket>(open: () => S): S => {
+    const once = <S extends net.Socket>(ready: 'connect' | 'secureConnect', open: () => S): S => {
       if (socket) throw new GcpCoreError('UPSTREAM_UNAVAILABLE', 'ldap directory: the server closed the connection');
-      const opened = open();
+      const opened = watch(open());
+      opened.once(ready, () => {
+        state.connected = true;
+      });
       socket = opened;
       return opened;
     };
@@ -162,11 +220,14 @@ export function createLdapDirectoryProvider(options: LdapDirectoryOptions): Dire
       timeout: timeoutMs,
       connectTimeout: options.connectTimeoutMs ?? 5_000,
       ...(secure
-        ? { createSecureConnection: (() => once(() => tls.connect(port, host, tlsOptions))) as typeof tls.connect }
-        : { createConnection: (() => once(() => net.connect(port, host))) as typeof net.connect }),
-      ...(secure ? { tlsOptions } : {}),
+        ? { tlsOptions, createSecureConnection: (() => once('secureConnect', () => tls.connect(port, host, tlsOptions))) as typeof tls.connect }
+        : {
+            createConnection: (() => once('connect', () => net.connect(port, host))) as typeof net.connect,
+            // Only the StartTLS upgrade comes here: its socket is watched too.
+            createSecureConnection: ((upgrade: tls.ConnectionOptions) => watch(tls.connect(upgrade))) as typeof tls.connect,
+          }),
     });
-    return { client, destroy: () => socket?.destroy() };
+    return { client, state, destroy: () => socket?.destroy() };
   };
 
   interface Found {
@@ -182,7 +243,7 @@ export function createLdapDirectoryProvider(options: LdapDirectoryOptions): Dire
     return { entries: res.searchEntries, referred: res.searchReferences.length > 0 };
   };
 
-  const underDeparted = (e: Entry) => departedBase !== undefined && isUnder(foldDn(e.dn), departedBase);
+  const underDeparted = (e: Entry) => departedBase !== undefined && isUnder(parseDn(e.dn), departedBase);
 
   const exchange = async (client: Client, email: string, step: { name: string }): Promise<Found> => {
     if (options.startTls) {
@@ -203,7 +264,7 @@ export function createLdapDirectoryProvider(options: LdapDirectoryOptions): Dire
   };
 
   const run = async (email: string): Promise<Found> => {
-    const { client, destroy } = connect();
+    const { client, state, destroy } = connect();
     const step = { name: 'connection' };
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -215,7 +276,7 @@ export function createLdapDirectoryProvider(options: LdapDirectoryOptions): Dire
         }),
       ]);
     } catch (err) {
-      throw toCoreError(err, step.name);
+      throw toCoreError(err, state.connected ? step.name : 'connection');
     } finally {
       clearTimeout(timer);
       await client.unbind().catch(() => undefined);
@@ -266,7 +327,7 @@ export function createLdapDirectoryProvider(options: LdapDirectoryOptions): Dire
       return account;
     }
     if (mainReferred) throw referred();
-    const gone = new Map([...main.filter(underDeparted), ...departed].map(e => [foldDn(e.dn), e]));
+    const gone = new Map([...main.filter(underDeparted), ...departed].map(e => [JSON.stringify(parseDn(e.dn)), e]));
     const entry = only([...gone.values()]);
     if (entry) return toAccount(email, entry, true);
     if (departedReferred) throw referred();

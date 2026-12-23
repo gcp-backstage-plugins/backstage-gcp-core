@@ -1,3 +1,6 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { ConfigReader } from '@backstage/config';
 import { mockServices } from '@backstage/backend-test-utils';
 import { Client } from 'ldapts';
@@ -12,6 +15,24 @@ const departedBase = 'ou=departed,dc=example,dc=com';
 const alice: LdapEntry = { dn: `uid=alice,${people}`, mail: 'Alice@example.com', displayName: 'Alice Example', employeeType: 'DEV', status: 'ok', bossMail: 'Carol@example.com', multi: ['a', 'b'] };
 const gone: LdapEntry = { dn: `uid=gone,${departedBase}`, mail: 'gone@example.com', employeeType: 'OPS' };
 const fields = { active: 'status', activeValues: ['ok'], inactiveValues: ['left'], managerEmail: 'bossMail', attributes: { roleCode: 'employeeType', many: 'multi' } };
+
+/** One lookup in a plain Node process (TypeScript through the Backstage CLI transform), with `env` added. */
+async function runOutsideJest(options: { url: string; startTls: boolean }, env: Record<string, string>): Promise<unknown> {
+  const script = `
+    const { createLdapDirectoryProvider } = require(${JSON.stringify(path.join(__dirname, 'ldap'))});
+    createLdapDirectoryProvider({ ...${JSON.stringify(options)}, bindDn: 'cn=r', bindPassword: 'p', baseDn: ${JSON.stringify(people)} })
+      .getAccount('alice@example.com')
+      .then(account => ({ found: !!account }), error => ({ code: error.code }))
+      .then(out => process.stdout.write(JSON.stringify(out)));
+  `;
+  const transform = require.resolve('@backstage/cli/config/nodeTransform.cjs');
+  const { stdout } = await promisify(execFile)(process.execPath, ['--require', transform, '-e', script], {
+    env: { ...process.env, ...env },
+    cwd: path.resolve(__dirname, '../..'),
+    timeout: 30_000,
+  });
+  return JSON.parse(stdout);
+}
 
 const servers: FakeLdap[] = [];
 afterEach(async () => {
@@ -73,17 +94,17 @@ describe.each(['ldaps', 'starttls'] as const)('ldap directory over %s', mode => 
     expect(ldap.binds).toEqual([]);
   });
 
+  // Jest hands tests a copy of process.env, so the variable only means something in a process of its own.
   it('without the private CA the self-signed server is refused, even with NODE_TLS_REJECT_UNAUTHORIZED=0', async () => {
-    const before = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-    try {
-      const { ldap, directory } = await setup({ mode }, { ca: undefined });
-      await expect(directory.getAccount('alice@example.com')).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
-      expect(ldap.binds).toEqual([]);
-    } finally {
-      if (before === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
-      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = before;
-    }
+    const { ldap } = await setup({ mode });
+    const run = await runOutsideJest({ url: ldap.url, startTls: mode === 'starttls' }, { NODE_TLS_REJECT_UNAUTHORIZED: '0' });
+    expect(run).toEqual({ code: 'CONFIG_INVALID' });
+    expect(ldap.binds).toEqual([]);
+  });
+
+  it('an answer larger than a few megabytes is cut off', async () => {
+    const { directory } = await setup({ mode, floodSearch: 8 * 1024 * 1024 }, { departed: undefined, timeoutMs: 5_000 });
+    await expect(directory.getAccount('nobody@example.com')).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
   });
 
   it('a certificate for another host is refused', async () => {
@@ -121,6 +142,19 @@ describe('ldap directory: a connection that drops', () => {
     await expect(directory.getAccount('alice@example.com')).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
     expect(ldap.connections()).toBe(1);
     expect(ldap.binds).toEqual([]);
+  });
+
+  it('bytes sent in clear after the StartTLS answer never reach the encrypted exchange', async () => {
+    // A refused bind, then a server that shows nothing: taken for a success, the lookup would read "no such person".
+    const { directory } = await setup({ mode: 'starttls', unfinishedBindAfterStartTls: true, bindCode: 49, entries: [] });
+    await expect(directory.getAccount('alice@example.com')).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+  });
+
+  it('a connection that cannot be opened is reported as such, not as a failed bind', async () => {
+    const { ldap, directory } = await setup();
+    await ldap.close();
+    servers.splice(0);
+    await expect(directory.getAccount('alice@example.com')).rejects.toThrow(/connection failed/);
   });
 
   it('a server that refuses StartTLS gets no credential', async () => {
@@ -177,6 +211,23 @@ describe('ldap directory', () => {
     const { directory } = await setup({ entries: [alice, old, { ...old, dn: `uid=a2,${nested}`, mail: 'alice@example.com' }] }, extra);
     expect(await directory.getActivity('alice@example.com')).toBe('active');
     expect(await directory.getActivity('old@example.com')).toBe('inactive');
+  });
+
+  it('compares DNs by value: `\\2c` and `\\,` are the same character, an escaped comma does not end an RDN', async () => {
+    const nested = `ou=left\\, 2026,${people}`;
+    const old: LdapEntry = { dn: `uid=old,${nested}`, mail: 'old@example.com', status: 'ok' };
+    const lookalike: LdapEntry = { dn: `cn=a\\,ou=left,${people}`, mail: 'a@example.com', status: 'ok' };
+    const byHex = await setup({ entries: [old] }, { departed: { baseDn: `OU=Left\\2C 2026, ${people}` } });
+    expect(await byHex.directory.getActivity('old@example.com')).toBe('inactive');
+    const notUnder = await setup({ entries: [lookalike] }, { departed: { baseDn: `ou=left,${people}` } });
+    expect(await notUnder.directory.getActivity('a@example.com')).toBe('active');
+  });
+
+  it('reads the LDAP Boolean syntax by default', async () => {
+    for (const [status, activity] of [['TRUE', 'active'], ['FALSE', 'inactive']] as const) {
+      const { directory } = await setup({ entries: [{ ...alice, status }] }, { fields: { active: 'status' } });
+      expect(await directory.getActivity('alice@example.com')).toBe(activity);
+    }
   });
 
   it('a value of the flag decides, and a missing or unlisted one is unknown', async () => {

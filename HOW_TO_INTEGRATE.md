@@ -219,6 +219,9 @@ for group reads.
       references (Active Directory) makes every unknown address an error: point `baseDn` at the branch of the people.
     - A bit field such as Active Directory `userAccountControl` is compared as a whole value: list the values in
       `activeValues` and `inactiveValues`. `managerEmail` needs an attribute holding an address, not a DN.
+    - Without lists, the flag reads `TRUE`, `true`, `active`, `ACTIVE`, `1` as active and `FALSE`, `false`,
+      `inactive`, `INACTIVE`, `0` as inactive: `active` must name an attribute that is true for an active person.
+    - DNs are compared by value (RFC 4514 escapes). A server sending more than 5 MB on one connection is cut off.
 - Frontend: [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx) registers the API of the project picker
   (new frontend system, and the legacy system variant).
 

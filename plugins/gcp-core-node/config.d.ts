@@ -154,7 +154,7 @@ export interface Config {
         departed?: { baseDn: string; filter?: string };
         /**
          * Attribute names. Without `active`, every entry of `baseDn` is active; `activeValues` and `inactiveValues`
-         * as in `http.fields`. A multi-valued or binary value is left out.
+         * as in `http.fields`, with `TRUE` and `FALSE` in the defaults. A multi-valued or binary value is left out.
          */
         fields?: {
           /** Default `displayName`. */

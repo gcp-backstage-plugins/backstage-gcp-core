@@ -2724,7 +2724,7 @@ __metadata:
     "@gcp-backstage/backstage-plugin-gcp-core-common": "workspace:^"
     google-auth-library: "npm:^11.3.4"
     knex: "npm:^3.0.0"
-    ldapts: "npm:^9.3.6"
+    ldapts: "npm:^9.3.11"
     nodemailer: "npm:^10.6.1"
     zod: "npm:^4.6.7"
   languageName: unknown
@@ -14084,12 +14084,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ldapts@npm:^9.3.6":
-  version: 9.3.6
-  resolution: "ldapts@npm:9.3.6"
+"ldapts@npm:^9.3.11":
+  version: 9.3.11
+  resolution: "ldapts@npm:9.3.11"
   dependencies:
     strict-event-emitter-types: "npm:2.0.0"
-  checksum: 10c0/e9333789b3ced2edb16110295f698845f5be85c4e1c7c4dece4bf2495583442e5fd937cdf785a80480a2e3104ca94f1bde5b08d1837d8a8e53916a8d843c1db0
+  checksum: 10c0/9274cfe4829b29d148c247ade6cff4f5b6a06a59e7f6212cb2b25fea78b7f6269da0d7d939c95db5def2b9c455425fdec2ae0310450d8f4d8ca862d561d67b86
   languageName: node
   linkType: hard
 
