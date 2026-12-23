@@ -22,6 +22,7 @@ import {
   createCatalogDirectoryProvider,
   createGoogleWorkspaceDirectoryProvider,
   createHttpDirectoryProvider,
+  createLdapDirectoryProvider,
   createSimulatedDirectoryProvider,
   DIRECTORY_USER_READONLY_SCOPE,
   DirectoryProvider,
@@ -401,6 +402,32 @@ export function createGcpCoreService(options: CreateGcpCoreServiceOptions): GcpC
           managerEmail: fields.getOptionalString('managerEmail'),
           attributes: fields.getOptional<Record<string, string>>('attributes'),
         },
+      });
+    }
+    if (mode === 'ldap') {
+      const l = config.getConfig('gcpCore.directory.ldap');
+      const departed = l.getOptionalConfig('departed');
+      const fields = l.getOptionalConfig('fields');
+      return createLdapDirectoryProvider({
+        telemetry,
+        url: required('gcpCore.directory.ldap.url'),
+        startTls: l.getOptionalBoolean('startTls'),
+        ca: l.getOptionalString('ca'),
+        bindDn: required('gcpCore.directory.ldap.bindDn'),
+        bindPassword: required('gcpCore.directory.ldap.bindPassword'),
+        baseDn: required('gcpCore.directory.ldap.baseDn'),
+        filter: l.getOptionalString('filter'),
+        departed: departed && { baseDn: departed.getString('baseDn'), filter: departed.getOptionalString('filter') },
+        fields: fields && {
+          displayName: fields.getOptionalString('displayName'),
+          managerEmail: fields.getOptionalString('managerEmail'),
+          active: fields.getOptionalString('active'),
+          activeValues: fields.getOptionalStringArray('activeValues'),
+          inactiveValues: fields.getOptionalStringArray('inactiveValues'),
+          attributes: fields.getOptional<Record<string, string>>('attributes'),
+        },
+        timeoutMs: l.getOptionalNumber('timeoutMs'),
+        connectTimeoutMs: l.getOptionalNumber('connectTimeoutMs'),
       });
     }
     return notYet(`directory mode "${mode}"`);

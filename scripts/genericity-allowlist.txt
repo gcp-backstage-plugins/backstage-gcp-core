@@ -17,6 +17,7 @@ url-host  *  developer.hashicorp.com  # Terraform official documentation (JSON s
 url-host  *  owasp.org  # OWASP CSV injection guidance
 url-host  *  www.rfc-editor.org  # IETF RFCs (CSV, reserved domains)
 url-host  *  github.com/googleapis  # google-auth-library-nodejs README, the official Node ADC client
+url-host  *  github.com/ldapts  # the ldapts LDAP client, proposed dependency (ADR 0001)
 url-host  .coderabbit.yaml  docs.coderabbit.ai  # CodeRabbit configuration reference cited by its configuration file
 # This project's upstream, its harness and the suite (issue forms, badges, links, git dependency specs).
 url-host  *  github.com/francoisgn  # the Belayline harness and the former names of the suite repositories (redirects)

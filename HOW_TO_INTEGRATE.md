@@ -201,6 +201,27 @@ for group reads.
     - **Verify on your account before relying on it** (not testable without one): the service account, with the
       role alone, reads a user, a suspended user and the deleted users with their custom fields; an alias address
       finds its user; your runtime's ADC token carries the directory scope (otherwise set `serviceAccount`).
+  - Directory `ldap`: LDAPS (`ldaps://`) or StartTLS (`ldap://` with `startTls: true`), certificate and host name
+    always verified (`ca` for a private CA); a plain connection is refused at start. A certificate that does not
+    verify is found at the first lookup (`CONFIG_INVALID`). Bind with a **read-only** account. One connection per
+    lookup, at most 4 at a time for a batch.
+    - `filter` (default `(mail={email})`) searches `baseDn` and below; the address is escaped
+      ([RFC 4515](https://www.rfc-editor.org/rfc/rfc4515) §3). When `baseDn` has no live entry, `departed.baseDn` is
+      searched: an entry there is `inactive`. A live entry wins over a departed one.
+    - **A directory that hides entries by access control answers an empty result, not an error**, and so does a
+      filter on an attribute the server does not know: the person then reads as not found, which a consumer may
+      treat as a departure (the GCA license manager does). Before relying on it, check with the bind account that a
+      known person of **every** branch is found, and keep leavers visible (in `departed` or with a flag).
+    - For an account not found, `getActivity` answers `unknown` and `getAccount` returns `undefined`.
+    - Never "not found": any failure, a size, time or administrative limit, a referral or a continuation reference
+      (not followed), several entries for one address. `getAccount` throws, `getActivity` answers `unknown`,
+      `getAccounts` rejects the whole batch. A search base at the root of a domain that always returns continuation
+      references (Active Directory) makes every unknown address an error: point `baseDn` at the branch of the people.
+    - A bit field such as Active Directory `userAccountControl` is compared as a whole value: list the values in
+      `activeValues` and `inactiveValues`. `managerEmail` needs an attribute holding an address, not a DN.
+    - Without lists, the flag reads `TRUE`, `true`, `active`, `ACTIVE`, `1` as active and `FALSE`, `false`,
+      `inactive`, `INACTIVE`, `0` as inactive: `active` must name an attribute that is true for an active person.
+    - DNs are compared by value (RFC 4514 escapes). A server sending more than 5 MB on one connection is cut off.
 - Frontend: [`templates/frontend-wiring.tsx`](templates/frontend-wiring.tsx) registers the API of the project picker
   (new frontend system, and the legacy system variant).
 

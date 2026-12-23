@@ -5,9 +5,10 @@
 import { mockServices } from '@backstage/backend-test-utils';
 import type { ItsmRecordInput } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { FetchLike } from '../auth/http';
+import { fakeLdap, FakeLdap, testCertificate } from '../__testUtils__/fakeLdap';
 import { fakeWorkspace } from '../__testUtils__/fakeWorkspace';
 import { createSimulatedAuth } from '../auth/adc';
-import { createCatalogDirectoryProvider, createGoogleWorkspaceDirectoryProvider, createHttpDirectoryProvider, createSimulatedDirectoryProvider, DirectoryProvider } from '../directory';
+import { createCatalogDirectoryProvider, createGoogleWorkspaceDirectoryProvider, createHttpDirectoryProvider, createLdapDirectoryProvider, createSimulatedDirectoryProvider, DirectoryProvider } from '../directory';
 import { createGithubGitOpsProvider, createGitlabGitOpsProvider, createSimulatedGitOpsProvider, GcpGitOpsProvider } from '../gitops';
 import { replaceFileMutation } from '../gitops/mutations';
 import {
@@ -83,7 +84,17 @@ describe('contract: notification providers never throw and name themselves', () 
 
 describe('contract: directories normalise e-mails and never call an unknown person inactive', () => {
   const alice = { name: 'Alice', status: 'ACTIVE' };
+  const certificate = testCertificate();
+  let ldap: FakeLdap;
+  beforeAll(async () => {
+    ldap = await fakeLdap({ certificate, entries: [{ dn: 'uid=alice,dc=example,dc=com', mail: 'alice@example.com' }] });
+  });
+  afterAll(() => ldap.close());
   const dirs: Array<[string, () => DirectoryProvider]> = [
+    [
+      'ldap',
+      () => createLdapDirectoryProvider({ url: ldap.url, ca: certificate.cert, bindDn: 'cn=r', bindPassword: 'p', baseDn: 'dc=example,dc=com' }),
+    ],
     ['simulated', () => createSimulatedDirectoryProvider()],
     [
       'http',
