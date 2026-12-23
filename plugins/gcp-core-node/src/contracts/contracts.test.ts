@@ -5,7 +5,10 @@
 import { mockServices } from '@backstage/backend-test-utils';
 import type { ItsmRecordInput } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { FetchLike } from '../auth/http';
-import { createCatalogDirectoryProvider, createHttpDirectoryProvider, createSimulatedDirectoryProvider, DirectoryProvider } from '../directory';
+import { fakeLdap, FakeLdap, testCertificate } from '../__testUtils__/fakeLdap';
+import { fakeWorkspace } from '../__testUtils__/fakeWorkspace';
+import { createSimulatedAuth } from '../auth/adc';
+import { createCatalogDirectoryProvider, createGoogleWorkspaceDirectoryProvider, createHttpDirectoryProvider, createLdapDirectoryProvider, createSimulatedDirectoryProvider, DirectoryProvider } from '../directory';
 import { createGithubGitOpsProvider, createGitlabGitOpsProvider, createSimulatedGitOpsProvider, GcpGitOpsProvider } from '../gitops';
 import { replaceFileMutation } from '../gitops/mutations';
 import {
@@ -81,7 +84,17 @@ describe('contract: notification providers never throw and name themselves', () 
 
 describe('contract: directories normalise e-mails and never call an unknown person inactive', () => {
   const alice = { name: 'Alice', status: 'ACTIVE' };
+  const certificate = testCertificate();
+  let ldap: FakeLdap;
+  beforeAll(async () => {
+    ldap = await fakeLdap({ certificate, entries: [{ dn: 'uid=alice,dc=example,dc=com', mail: 'alice@example.com' }] });
+  });
+  afterAll(() => ldap.close());
   const dirs: Array<[string, () => DirectoryProvider]> = [
+    [
+      'ldap',
+      () => createLdapDirectoryProvider({ url: ldap.url, ca: certificate.cert, bindDn: 'cn=r', bindPassword: 'p', baseDn: 'dc=example,dc=com' }),
+    ],
     ['simulated', () => createSimulatedDirectoryProvider()],
     [
       'http',
@@ -92,6 +105,16 @@ describe('contract: directories normalise e-mails and never call an unknown pers
           token: 't',
           fields: { active: 'status', activeValues: ['ACTIVE'], displayName: 'name' },
           fetch: fakeFetch((_m, url) => (decodeURIComponent(url.pathname) === '/p/alice@example.com' ? { status: 200, json: alice } : undefined)),
+        }),
+    ],
+    [
+      'google-workspace',
+      () =>
+        createGoogleWorkspaceDirectoryProvider({
+          customerId: 'C000000',
+          domains: ['example.com'],
+          auth: createSimulatedAuth(),
+          fetch: fakeWorkspace({ users: [{ primaryEmail: 'alice@example.com', suspended: false }] }).fetch,
         }),
     ],
     ['catalog', () => createCatalogDirectoryProvider({ findUsersByEmail: async e => (e.includes('alice@example.com') ? [{ metadata: { name: 'alice' }, spec: { profile: { email: 'Alice@example.com' } } }] : []) })],

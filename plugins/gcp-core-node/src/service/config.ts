@@ -8,7 +8,7 @@ export const ITSM_MODES = ['jira-dc', 'jira-cloud', 'gitlab-issue', 'github-issu
 /** Accepted values of `gcpCore.gitops.provider`. */
 export const GITOPS_PROVIDERS = ['gitlab', 'github', 'simulated'] as const;
 /** Accepted values of `gcpCore.directory.mode`. */
-export const DIRECTORY_MODES = ['catalog', 'http', 'simulated'] as const;
+export const DIRECTORY_MODES = ['catalog', 'http', 'google-workspace', 'ldap', 'simulated'] as const;
 /** Accepted values of `gcpCore.notifications.mode`. */
 export const NOTIFICATION_MODES = ['smtp', 'log', 'backstage-notifications', 'simulated'] as const;
 /** Accepted values of `gcpCore.clients.mode`. */

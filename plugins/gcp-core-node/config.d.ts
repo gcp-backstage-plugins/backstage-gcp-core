@@ -135,7 +135,69 @@ export interface Config {
       defaultBranch?: string;
     };
     directory?: {
-      mode?: 'catalog' | 'http' | 'simulated';
+      mode?: 'catalog' | 'http' | 'google-workspace' | 'ldap' | 'simulated';
+      /** LDAP (RFC 4511), always over TLS with a verified certificate. */
+      ldap?: {
+        /** `ldaps://host[:port]`, or `ldap://host[:port]` with `startTls`. A plain connection is refused at start. */
+        url?: string;
+        startTls?: boolean;
+        /** PEM certificates of a private CA (`$file:` include); default: the system trust store. */
+        ca?: string;
+        /** DN of a read-only account. */
+        bindDn?: string;
+        /** @visibility secret */
+        bindPassword?: string;
+        baseDn?: string;
+        /** RFC 4515 filter with `{email}` (escaped); default `(mail={email})`. */
+        filter?: string;
+        /** Where departed accounts are moved; must not be `baseDn` nor contain it. */
+        departed?: { baseDn: string; filter?: string };
+        /**
+         * Attribute names. Without `active`, every entry of `baseDn` is active; `activeValues` and `inactiveValues`
+         * as in `http.fields`, with `TRUE` and `FALSE` in the defaults. A multi-valued or binary value is left out.
+         */
+        fields?: {
+          /** Default `displayName`. */
+          displayName?: string;
+          /** Attribute holding the manager's e-mail address; a DN is ignored. */
+          managerEmail?: string;
+          active?: string;
+          activeValues?: string[];
+          inactiveValues?: string[];
+          attributes?: { [name: string]: string };
+        };
+        /** Deadline of one lookup, default 10000. */
+        timeoutMs?: number;
+        /** Default 5000. */
+        connectTimeoutMs?: number;
+      };
+      /**
+       * Admin SDK Directory API, read only, with Application Default Credentials (no key): the service account holds a
+       * Google Workspace admin role with Users Read (docs/iam-permissions.md).
+       */
+      googleWorkspace?: {
+        /** Customer id of the account (Admin console, Account settings). Required. */
+        customerId?: string;
+        /** Every domain and domain alias of the account; an address elsewhere is an error, never "not found". Required. */
+        domains?: string[];
+        /**
+         * When the runtime's own token cannot carry the directory scope: the service account (holding the admin role)
+         * whose token is minted by IAM Credentials `generateAccessToken`.
+         */
+        serviceAccount?: string;
+        /** What an archived, not suspended, user is. Default `unknown`, which makes nobody a leaver. */
+        archivedAs?: 'inactive' | 'active' | 'unknown';
+        /**
+         * Dotted paths in the `User` resource; on a list, `primary` picks the primary entry. Defaults: `displayName`
+         * `name.fullName`, `managerEmail` the `relations` entry of type `manager`.
+         */
+        fields?: {
+          displayName?: string;
+          managerEmail?: string;
+          /** e.g. `costCenter: organizations.primary.costCenter`, `code: customSchemas.<schema>.<field>`. */
+          attributes?: { [name: string]: string };
+        };
+      };
       http?: {
         url?: string;
         authType?: 'bearer' | 'header' | 'oauth2-client-credentials';

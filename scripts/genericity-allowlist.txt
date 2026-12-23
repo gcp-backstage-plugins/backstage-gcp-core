@@ -20,6 +20,7 @@ url-host  *  developer.hashicorp.com  # Terraform official documentation (JSON s
 url-host  *  owasp.org  # OWASP CSV injection guidance
 url-host  *  www.rfc-editor.org  # IETF RFCs (CSV, reserved domains)
 url-host  *  github.com/googleapis  # google-auth-library-nodejs README, the official Node ADC client
+url-host  *  github.com/ldapts  # the ldapts LDAP client, proposed dependency (ADR 0001)
 url-host  .coderabbit.yaml  docs.coderabbit.ai  # CodeRabbit configuration reference cited by its configuration file
 # This project's upstream, its harness and the suite (issue forms, badges, links, git dependency specs).
 url-host  *  github.com/francoisgn  # the Belayline harness and the former names of the suite repositories (redirects)
@@ -29,6 +30,8 @@ url-host  *  buymeacoffee.com  # the maintainer's sponsorship link required by S
 url-host  *  www.googleapis.com  # OAuth scope identifier .../auth/cloud-platform, a documented constant
 url-host  plugins/*  cloudresourcemanager.googleapis.com  # Resource Manager service name in Cloud Asset full resource names
 url-host  plugins/*  serviceusage.googleapis.com  # Service Usage API endpoint
+url-host  plugins/*  admin.googleapis.com  # Admin SDK Directory API endpoint
+url-host  *  knowledge.workspace.google.com  # Google Workspace admin help (service account roles, deleted users)
 url-host  plugins/*  cloudidentity.googleapis.com  # Cloud Identity Groups API endpoint, a documented constant
 url-host  plugins/*  cloudasset.googleapis.com  # Cloud Asset Inventory API endpoint, a documented constant
 url-host  plugins/*  bigquery.googleapis.com  # BigQuery API endpoint, a documented constant

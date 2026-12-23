@@ -15,6 +15,29 @@ never a key file. Terraform: [`templates/terraform/`](../templates/terraform/mai
 | A suite plugin uses `clients.serviceUsage` reads | `serviceusage.services.list`, `serviceusage.services.get` (`roles/serviceusage.serviceUsageViewer`) | the projects in scope | List enabled APIs | [Service Usage access control](https://docs.cloud.google.com/service-usage/docs/access-control) |
 | A suite plugin uses `clients.bigQuery` | `bigquery.jobs.create` (`roles/bigquery.jobUser`) on the job project; `bigquery.tables.getData` (`roles/bigquery.dataViewer`) on the datasets read | the job project; the datasets | Run read-only parameterised queries (usage, billing export) | [BigQuery IAM roles](https://docs.cloud.google.com/bigquery/docs/access-control) |
 
+## Google Workspace directory (`directory.mode: google-workspace`)
+
+These rights are Google Workspace (or Cloud Identity) admin rights, not Google Cloud IAM roles.
+
+| What | Where | Why | Source |
+|---|---|---|---|
+| A custom admin role with **Admin API privileges > Users > Read**, nothing else, assigned to the backend **service account itself**, on all organizational units | Admin console, Account > Admin roles > Assign service accounts (super administrator) | `users.get`, `users.list?showDeleted=true` | [Create access credentials](https://developers.google.com/workspace/guides/create-credentials), [Assign specific admin roles](https://knowledge.workspace.google.com/admin/users/assign-specific-admin-roles): any role except Super Admin can be assigned to a service account |
+| OAuth scope `https://www.googleapis.com/auth/admin.directory.user.readonly`, requested by gcp-core | the token | the only scope used | [users.get](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/get), [users.list](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/list) |
+| Admin SDK API enabled | the quota project (or the service account's project) | the API called | [Directory API](https://developers.google.com/workspace/admin/directory/reference/rest) |
+| Only with `googleWorkspace.serviceAccount`: `roles/iam.serviceAccountTokenCreator` for the runtime identity **on that account only** | IAM of the service account; IAM Service Account Credentials API enabled | `generateAccessToken` with the directory scope | [generateAccessToken](https://docs.cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/generateAccessToken) |
+
+Domain-wide delegation is **not** used: it lets the service account impersonate any user, super administrators
+included, and Google's [best practices](https://docs.cloud.google.com/iam/docs/best-practices-service-accounts) say to
+avoid it when the service account can do the task itself. No key file either. To verify on a real account: that the
+custom role above is enough for the two methods, the deleted users included.
+
+## LDAP directory (`directory.mode: ldap`)
+
+No Google Cloud permission. A **read-only** bind account that can search `baseDn` (and `departed.baseDn`) and read
+only the mapped attributes and the filtered ones; it must see **every** person, or the ones it cannot see read as not
+found. Its password comes from an environment variable (`bindPassword`, secret). Network: the LDAPS port (636) or the
+LDAP port (389, StartTLS) from the backend to the server.
+
 Not needed by gcp-core: any `setIamPolicy`, any write on projects, any key creation. Third-party systems (Jira, GitLab,
 GitHub, the HTTP directory, SMTP) use the tokens of `templates/app-config.example.yaml`, from environment variables;
 give each the narrowest scope its mode needs (for example a GitLab project access token with `api` on the GitOps

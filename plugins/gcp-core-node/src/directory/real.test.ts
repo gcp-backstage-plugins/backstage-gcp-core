@@ -162,6 +162,20 @@ describe('http directory', () => {
     }
   });
 
+  it.each([400, 401, 403, 404, 410, 429, 500])('a %i from the token URL is an error, never "no such person"', async status => {
+    const { fetch, seen } = hr(url => (url.pathname === '/oauth/token' ? { status } : { status: 404 }));
+    const d = createHttpDirectoryProvider({
+      url: 'https://hr.example.com/people/{email}',
+      authType: 'oauth2-client-credentials',
+      clientCredentials: { tokenUrl: 'https://idp.example.com/oauth/token', clientId: 'a', clientSecret: 'b' },
+      fetch,
+      sleep: async () => {},
+    });
+    await expect(d.getAccount('alice@example.com')).rejects.not.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await d.getActivity('alice@example.com')).toBe('unknown');
+    expect(seen.every(r => r.url.pathname === '/oauth/token')).toBe(true);
+  });
+
   it('concurrent callers share one token request', async () => {
     let calls = 0;
     const { fetch } = hr(() => {
