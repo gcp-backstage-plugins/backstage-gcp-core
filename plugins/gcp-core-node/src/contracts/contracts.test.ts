@@ -5,7 +5,9 @@
 import { mockServices } from '@backstage/backend-test-utils';
 import type { ItsmRecordInput } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { FetchLike } from '../auth/http';
-import { createCatalogDirectoryProvider, createHttpDirectoryProvider, createSimulatedDirectoryProvider, DirectoryProvider } from '../directory';
+import { fakeWorkspace } from '../__testUtils__/fakeWorkspace';
+import { createSimulatedAuth } from '../auth/adc';
+import { createCatalogDirectoryProvider, createGoogleWorkspaceDirectoryProvider, createHttpDirectoryProvider, createSimulatedDirectoryProvider, DirectoryProvider } from '../directory';
 import { createGithubGitOpsProvider, createGitlabGitOpsProvider, createSimulatedGitOpsProvider, GcpGitOpsProvider } from '../gitops';
 import { replaceFileMutation } from '../gitops/mutations';
 import {
@@ -92,6 +94,16 @@ describe('contract: directories normalise e-mails and never call an unknown pers
           token: 't',
           fields: { active: 'status', activeValues: ['ACTIVE'], displayName: 'name' },
           fetch: fakeFetch((_m, url) => (decodeURIComponent(url.pathname) === '/p/alice@example.com' ? { status: 200, json: alice } : undefined)),
+        }),
+    ],
+    [
+      'google-workspace',
+      () =>
+        createGoogleWorkspaceDirectoryProvider({
+          customerId: 'C000000',
+          domains: ['example.com'],
+          auth: createSimulatedAuth(),
+          fetch: fakeWorkspace({ users: [{ primaryEmail: 'alice@example.com', suspended: false }] }).fetch,
         }),
     ],
     ['catalog', () => createCatalogDirectoryProvider({ findUsersByEmail: async e => (e.includes('alice@example.com') ? [{ metadata: { name: 'alice' }, spec: { profile: { email: 'Alice@example.com' } } }] : []) })],

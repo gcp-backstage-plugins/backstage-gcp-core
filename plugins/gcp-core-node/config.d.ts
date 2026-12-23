@@ -135,7 +135,34 @@ export interface Config {
       defaultBranch?: string;
     };
     directory?: {
-      mode?: 'catalog' | 'http' | 'simulated';
+      mode?: 'catalog' | 'http' | 'google-workspace' | 'simulated';
+      /**
+       * Admin SDK Directory API, read only, with Application Default Credentials (no key): the service account holds a
+       * Google Workspace admin role with Users Read (docs/iam-permissions.md).
+       */
+      googleWorkspace?: {
+        /** Customer id of the account (Admin console, Account settings). Required. */
+        customerId?: string;
+        /** Every domain and domain alias of the account; an address elsewhere is an error, never "not found". Required. */
+        domains?: string[];
+        /**
+         * When the runtime's own token cannot carry the directory scope: the service account (holding the admin role)
+         * whose token is minted by IAM Credentials `generateAccessToken`.
+         */
+        serviceAccount?: string;
+        /** What an archived, not suspended, user is. Default `unknown`, which makes nobody a leaver. */
+        archivedAs?: 'inactive' | 'active' | 'unknown';
+        /**
+         * Dotted paths in the `User` resource; on a list, `primary` picks the primary entry. Defaults: `displayName`
+         * `name.fullName`, `managerEmail` the `relations` entry of type `manager`.
+         */
+        fields?: {
+          displayName?: string;
+          managerEmail?: string;
+          /** e.g. `costCenter: organizations.primary.costCenter`, `code: customSchemas.<schema>.<field>`. */
+          attributes?: { [name: string]: string };
+        };
+      };
       http?: {
         url?: string;
         authType?: 'bearer' | 'header' | 'oauth2-client-credentials';

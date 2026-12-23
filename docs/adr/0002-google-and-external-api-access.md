@@ -46,6 +46,10 @@ Facts (read 2026-12-06):
   - BigQuery v2: `jobs.query`, `jobs.getQueryResults`, named parameters
     ([jobs.query](https://docs.cloud.google.com/bigquery/docs/reference/rest/v2/jobs/query),
     [parameterized queries](https://docs.cloud.google.com/bigquery/docs/parameterized-queries)).
+  - Admin SDK Directory API (`google-workspace` directory, read only): `users.get`, `users.list`
+    ([reference](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users)); its optional token
+    of a named service account: IAM Credentials `generateAccessToken`
+    ([reference](https://docs.cloud.google.com/iam/docs/reference/credentials/rest/v1/projects.serviceAccounts/generateAccessToken)).
 - **Simulators**: every client, resolver and provider has a deterministic in-memory twin selected by configuration;
   with no `gcpCore` configuration the service is fully simulated (dev app with zero cloud).
 - **Writes**: clients expose writes; `createGcpCoreService` wraps them in the shadow boundary (`shadowWrite()`), so a direct call through `GcpCoreService.clients` honours shadow mode. A caller that wraps a write itself is not shadowed twice when gcp-core's shadow mode is off; when it is on, the write is refused with `CONFIG_INVALID` even inside a caller's `shadowWrite()` whose own shadow mode is off (mixed settings fail closed, operator decision 2026-12-16; SUITE.md §5).

@@ -89,7 +89,16 @@ gcpCore:
     token: ${GITOPS_TOKEN}
     defaultBranch: main
   directory:
-    mode: catalog # catalog | http | simulated
+    mode: catalog # catalog | http | google-workspace | simulated
+    googleWorkspace: # Admin SDK Directory API, read only; admin role on the service account (docs/iam-permissions.md)
+      customerId: <workspace-customer-id>
+      domains: [example.com] # every domain and alias domain of the account
+      # serviceAccount: <service-account-email> # only if the runtime's ADC token cannot carry the directory scope
+      archivedAs: unknown # inactive | active | unknown: an archived, not suspended, user
+      fields:
+        attributes:
+          roleCode: customSchemas.<schema-name>.<field-name>
+          costCenter: organizations.primary.costCenter
     http:
       url: https://directory.example.com/api/people/{email}
       authType: oauth2-client-credentials # bearer | header | oauth2-client-credentials

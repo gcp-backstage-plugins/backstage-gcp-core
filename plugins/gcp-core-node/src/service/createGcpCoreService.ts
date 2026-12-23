@@ -5,6 +5,7 @@ import type { Config } from '@backstage/config';
 import { GcpCoreError, PROJECT_ACCESS_LEVELS, ProjectAccessLevel } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createAdcAuth, createSimulatedAuth } from '../auth/adc';
 import { createGcpHttpClient, FetchLike, isGoogleApiHost } from '../auth/http';
+import { createServiceAccountAuth } from '../auth/serviceAccountToken';
 import { createInMemoryTelemetryRecorder } from '../helpers/telemetry';
 import {
   createGoogleBigQueryReader,
@@ -16,7 +17,15 @@ import {
   createSimulatedCloudIdentityGroupsClient,
   createSimulatedServiceUsageClient,
 } from '../clients';
-import { createCatalogDirectoryProvider, createHttpDirectoryProvider, createSimulatedDirectoryProvider, DirectoryProvider } from '../directory';
+import {
+  ARCHIVED_AS,
+  createCatalogDirectoryProvider,
+  createGoogleWorkspaceDirectoryProvider,
+  createHttpDirectoryProvider,
+  createSimulatedDirectoryProvider,
+  DIRECTORY_USER_READONLY_SCOPE,
+  DirectoryProvider,
+} from '../directory';
 import { createGithubGitOpsProvider, createGitlabGitOpsProvider, createSimulatedGitOpsProvider } from '../gitops';
 import {
   createGithubIssueItsmHook,
@@ -366,6 +375,31 @@ export function createGcpCoreService(options: CreateGcpCoreServiceOptions): GcpC
           idField: manager.getString('idField'),
           url: checkUrl('gcpCore.directory.http.managerLookup.url', manager.getString('url')),
           emailField: manager.getString('emailField'),
+        },
+      });
+    }
+    if (mode === 'google-workspace') {
+      const g = config.getConfig('gcpCore.directory.googleWorkspace');
+      const serviceAccount = g.getOptionalString('serviceAccount');
+      const fields = g.getOptionalConfig('fields');
+      // ADC itself carries the directory scope, or, with serviceAccount, asks IAM Credentials for a token that does.
+      const directoryAuth = serviceAccount
+        ? createServiceAccountAuth({
+            http: createGcpHttpClient({ auth: createAdcAuth(), ...seams, allowedHosts: isGoogleApiHost, production: true }),
+            serviceAccount,
+            scopes: [DIRECTORY_USER_READONLY_SCOPE],
+          })
+        : createAdcAuth({ quotaProject: settings.quotaProject, scopes: [DIRECTORY_USER_READONLY_SCOPE] });
+      return createGoogleWorkspaceDirectoryProvider({
+        ...seams,
+        auth: directoryAuth,
+        customerId: required('gcpCore.directory.googleWorkspace.customerId'),
+        domains: g.getOptionalStringArray('domains') ?? [],
+        archivedAs: oneOfKey('gcpCore.directory.googleWorkspace.archivedAs', ARCHIVED_AS, 'unknown'),
+        fields: fields && {
+          displayName: fields.getOptionalString('displayName'),
+          managerEmail: fields.getOptionalString('managerEmail'),
+          attributes: fields.getOptional<Record<string, string>>('attributes'),
         },
       });
     }

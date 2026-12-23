@@ -73,7 +73,8 @@ gcp-core-node     backend library:
                     clients:   CloudIdentityGroupsClient, ServiceUsageClient, CloudAssetClient, BigQueryReader
                                (each with a deterministic simulated twin)
                     directory: DirectoryProvider contract + catalog | http (bearer, header, oauth2-client-credentials
-                               with token cache, optional second call) | simulated
+                               with token cache, optional second call) | google-workspace (Admin SDK Directory API,
+                               read only) | simulated
                     notify:    NotificationProvider contract + smtp | log | backstage-notifications; a `skipped`
                                result carries an optional `reason` (`shadow` | `no-recipient` | `log-only`); a
                                missing or unknown reason reads as "no reason given"
