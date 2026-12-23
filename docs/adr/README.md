@@ -16,5 +16,6 @@ listed under "Open questions" of the ADR, never stated as a fact. The suite-wide
 | [0003](0003-gcp-core-is-a-service-not-a-plugin.md) | gcp-core is a service, not a plugin: `gcpCoreServiceRef` replaces the spec's extension points | Accepted |
 | [0004](0004-distribution-as-git-dependency.md) | Distribution before npm: a Yarn git dependency pinned to a commit, built by `prepack` | Accepted |
 | [0005](0005-project-access-resolution.md) | Project access resolution: derived filters, composite merge, TTL cache, scope guard, explicit modes in production | Accepted |
+| [0006](0006-releases.md) | Releases: one version, Yarn packs, npm publishes with trusted publishing, no Changesets | Proposed |
 
 The lot plan that implements these decisions is [`docs/LOTS.md`](../LOTS.md).

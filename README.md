@@ -79,7 +79,7 @@ States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 
 ## Quick start
 
 **Not on npm yet** (operator decision D5). Use the packages from another repository as Yarn 4 git dependencies pinned
-to a commit, in the workspace that uses them **and** in the root `resolutions` (ADR 0004):
+to a commit, in the workspace that uses them **and** in the root `resolutions` (ADR 0004; releases: [docs/RELEASING.md](docs/RELEASING.md)):
 
 ```json
 {
@@ -155,7 +155,7 @@ backstage.json      — the Backstage release the workspace is pinned to
 package.json        — yarn workspace root and its scripts
 tsconfig.json       — shared TypeScript configuration
 yarn.lock           — pinned dependency tree
-scripts/            — local-check.sh (the CI replay), genericity guard, generated-file and import-boundary checks
+scripts/            — local-check.sh (the CI replay), genericity guard, generated-file and import-boundary checks, release tooling
 .github/            — CI and harness workflows, issue and PR templates, labels, repository settings
 .harness/           — vendored Belayline harness (do not edit)
 .claude/            — agents and skills of the harness for Claude Code

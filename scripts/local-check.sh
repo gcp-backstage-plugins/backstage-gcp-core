@@ -207,6 +207,11 @@ test_rc=$?
 if [ "$test_rc" = 75 ]; then [ "$rc" = 0 ] && rc=75; elif [ "$test_rc" != 0 ]; then rc=1; fi
 yarn build || rc=1
 yarn check:generated || rc=1
+# Release tooling: tests, then the pack check of the four packages (publishes nothing).
+node --test --test-concurrency=2 scripts/release/release.test.cjs || rc=1
+packs=$(mktemp -d)
+node scripts/release/cli.cjs pack --out "$packs" || rc=1
+rm -rf "$packs"
 exit "$rc"
 CMD
 

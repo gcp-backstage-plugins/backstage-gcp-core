@@ -1,0 +1,309 @@
+'use strict';
+// Run: node --test scripts/release/release.test.cjs (needs npm and tar; no network outside 127.0.0.1).
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const { describe, it } = require('node:test');
+const { workspaces, commonVersion } = require('./lib.cjs');
+const { nextVersion, applyVersion } = require('./version.cjs');
+const { checkTarball, checkRelease, packAll } = require('./pack.cjs');
+const { refusals, publishAll, release, atLeast } = require('./publish.cjs');
+const { preflight } = require('./preflight.cjs');
+const t = require('./testing.cjs');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+
+describe('versions and changelog', () => {
+  it('before 1.0.0 only a breaking change moves the minor', () => {
+    assert.equal(nextVersion('0.2.0', ['breaking', 'fix']), '0.3.0');
+    assert.equal(nextVersion('0.2.0', ['feature']), '0.2.1');
+    assert.equal(nextVersion('1.2.3', ['fix']), '1.2.4');
+    assert.equal(nextVersion('1.2.3', ['fix', 'feature']), '1.3.0');
+    assert.equal(nextVersion('1.2.3', ['feature', 'breaking']), '2.0.0');
+    assert.throws(() => nextVersion('1.0.0-rc.1', ['fix']), /not a release version/);
+  });
+
+  it('gives all the packages one version and folds the files into one changelog section', () => {
+    const root = t.repository('0.2.0');
+    t.write(path.join(root, 'changelog.d/README.md'), 'kept\n');
+    t.write(path.join(root, 'changelog.d/2-x.md'), 'bump: fix\n\n- a fix (#2).\n');
+    t.write(path.join(root, 'changelog.d/1-y.md'), 'bump: breaking\n\n- a break (#1).\n');
+    assert.equal(applyVersion(root, '2026-02-01').version, '0.3.0');
+    assert.deepEqual(workspaces(root).map(p => p.version), ['0.3.0', '0.3.0']);
+    assert.equal(
+      fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8'),
+      '# Changelog\n\n## 0.3.0 - 2026-02-01\n\n### Breaking changes\n\n- a break (#1).\n\n### Fixed\n\n- a fix (#2).\n' +
+        '\n## 0.2.0 - 2026-01-01\n\n- first\n',
+    );
+    assert.deepEqual(fs.readdirSync(path.join(root, 'changelog.d')), ['README.md']);
+    assert.throws(() => applyVersion(root, '2026-02-02'), /nothing to release/);
+  });
+
+  it('refuses a malformed entry and packages that do not share a version, without writing', () => {
+    const root = t.repository('0.2.0');
+    t.write(path.join(root, 'changelog.d/1-x.md'), '- no bump line\n');
+    assert.throws(() => applyVersion(root, '2026-02-01'), /first line must be/);
+    t.write(path.join(root, 'changelog.d/1-x.md'), 'bump: fix\n\n- ok\n');
+    t.write(path.join(root, 'plugins/b/package.json'), t.manifestOf('@demo/b', '0.2.1'));
+    assert.throws(() => applyVersion(root, '2026-02-01'), /share one version/);
+    assert.ok(fs.existsSync(path.join(root, 'changelog.d/1-x.md')));
+  });
+
+  it('orders dependencies before dependents', () => {
+    const root = t.repository();
+    t.write(path.join(root, 'plugins/a/package.json'), t.manifestOf('@demo/z', '1.0.0'));
+    t.write(path.join(root, 'plugins/b/package.json'), t.manifestOf('@demo/a', '1.0.0', { dependencies: { '@demo/z': 'workspace:^' } }));
+    assert.deepEqual(workspaces(root).map(p => p.name), ['@demo/z', '@demo/a']);
+  });
+});
+
+describe('pack check', () => {
+  const expected = { name: '@demo/b', version: '1.0.0', siblings: ['@demo/a', '@demo/b'], repositoryUrl: t.REPOSITORY, buildRoot: '/srv/build' };
+  const problems = (change = () => {}) => {
+    const files = t.packageFiles(t.manifestOf('@demo/b', '1.0.0', { dependencies: { '@demo/a': '^1.0.0' } }));
+    change(files, files['package.json']);
+    const out = path.join(t.temp(), 'x.tgz');
+    return checkTarball(t.tarball(out, files), expected).join('\n');
+  };
+
+  it('accepts a built package, its declarations, source maps and declared schema', () => {
+    assert.equal(problems(), '');
+    assert.equal(
+      problems((files, manifest) => {
+        manifest.configSchema = 'config.schema.json';
+        files['config.schema.json'] = '{}';
+        files['dist/index.cjs.js.map'] = '{"version":3,"sources":[],"mappings":""}';
+      }),
+      '',
+    );
+  });
+
+  for (const [title, change, message] of [
+    ['a test file', f => (f['dist/a.test.cjs.js'] = 'x'), /test or fixture file dist\/a\.test\.cjs\.js/],
+    ['a fixture', f => (f['dist/__fixtures__/a.js'] = 'x'), /test or fixture file/],
+    ['a source file', f => (f['src/index.ts'] = 'x'), /unexpected file src\/index\.ts/],
+    ['an undeclared schema', f => (f['config.schema.json'] = '{}'), /unexpected file config\.schema\.json/],
+    ['a missing licence', f => delete f.LICENSE, /LICENSE is missing/],
+    ['a missing entry point', f => delete f['dist/index.cjs.js'], /"main".*not a built file/],
+    ['an unresolved workspace range', (f, m) => (m.dependencies['@demo/a'] = 'workspace:^'), /is "workspace:\^"/],
+    ['another sibling range', (f, m) => (m.dependencies['@demo/a'] = '^0.9.0'), /expected \^1\.0\.0/],
+    ['a private package', (f, m) => (m.private = true), /marked private/],
+    ['an install script', (f, m) => (m.scripts = { postinstall: 'x' }), /postinstall script/],
+    ['another repository', (f, m) => (m.repository.url = 'https://github.com/example/fork'), /repository\.url/],
+    ['another version', (f, m) => (m.version = '1.0.1'), /version 1\.0\.1/],
+    ['the build path in a file', f => (f['dist/index.cjs.js'] = '// /srv/build/plugins/a'), /absolute path/],
+    ['a home path in a file', f => (f['dist/index.d.ts'] = '// /home/runner/work/x'), /absolute path/],
+    ['an absolute source in a map', f => (f['dist/i.js.map'] = '{"sources":["/opt/src/a.ts"]}'), /absolute source/],
+  ]) {
+    it(`rejects ${title}`, () => assert.match(problems(change), message));
+  }
+
+  it('rejects a tarball changed after it was packed', () => {
+    const root = t.repository();
+    const { dir, manifest } = t.packed();
+    assert.deepEqual(checkRelease({ root, dir }).problems, []);
+    fs.appendFileSync(path.join(dir, manifest.packages[0].file), 'x');
+    assert.match(checkRelease({ root, dir }).problems.join(), /does not match its recorded checksum/);
+  });
+
+  it('packs a bootstrap prerelease without leaving its version in the checkout', () => {
+    const root = t.repository('0.3.0');
+    t.write(path.join(root, '.yarnrc.yml'), 'yarnPath: .yarn/releases/yarn.cjs\n');
+    const before = fs.readFileSync(path.join(root, 'plugins/a/package.json'), 'utf8');
+    const seen = [];
+    const run = (node, args) => {
+      seen.push(...workspaces(root).map(p => p.version));
+      fs.writeFileSync(args.at(-1), 'tarball');
+    };
+    const manifest = packAll({ root, out: path.join(t.temp(), 'o'), prerelease: 'bootstrap.0', commit: 'c', run });
+    assert.equal(manifest.version, '0.3.0-bootstrap.0');
+    assert.ok(seen.every(v => v === '0.3.0-bootstrap.0'));
+    assert.equal(fs.readFileSync(path.join(root, 'plugins/a/package.json'), 'utf8'), before);
+  });
+});
+
+const ciEnv = {
+  GITHUB_ACTIONS: 'true',
+  GITHUB_EVENT_NAME: 'workflow_dispatch',
+  GITHUB_REF: 'refs/heads/master',
+  GITHUB_REPOSITORY: 'example/suite',
+  GITHUB_SHA: 'abc123',
+  ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.invalid',
+};
+
+describe('who may publish', () => {
+  const check = (env = {}, rest = {}) => {
+    const root = rest.root ?? t.repository();
+    return refusals({
+      env: { ...ciEnv, ...env },
+      root,
+      manifest: { version: '1.0.0', commit: 'abc123', ...rest.manifest },
+      tarballRepository: 'example/suite',
+      tag: 'latest',
+      npmVersion: '11.5.1',
+      ...rest,
+      ...(rest.manifest ? { manifest: { version: '1.0.0', commit: 'abc123', ...rest.manifest } } : {}),
+    });
+  };
+
+  it('accepts the manual run of the release workflow on master', () => assert.deepEqual(check(), []));
+
+  for (const [title, env, rest, message] of [
+    ['a developer machine', { GITHUB_ACTIONS: undefined }, {}, /not running in GitHub Actions/],
+    ['a pull request', { GITHUB_EVENT_NAME: 'pull_request' }, {}, /not a manual run/],
+    ['a branch', { GITHUB_REF: 'refs/heads/feat/x' }, {}, /not on master/],
+    ['a fork', { GITHUB_REPOSITORY: 'someone/suite' }, {}, /the packages name example\/suite/],
+    ['a job without OIDC', { ACTIONS_ID_TOKEN_REQUEST_URL: undefined }, {}, /id-token/],
+    ['a stored token', { NODE_AUTH_TOKEN: 'dummy' }, {}, /npm token is set/],
+    ['tarballs of another commit', { GITHUB_SHA: 'def456' }, {}, /not built from this commit/],
+    ['an old npm', {}, { npmVersion: '11.4.2' }, /older than 11\.5\.1/],
+    ['a version as dist-tag', {}, { tag: '1.0.0' }, /invalid dist-tag/],
+    ['a bootstrap prerelease', {}, { manifest: { version: '1.0.0-bootstrap.0' } }, /not a release version/],
+    ['a version without changelog', {}, { manifest: { version: '1.0.1' } }, /no section for 1\.0\.1/],
+  ]) {
+    it(`refuses ${title}`, () => assert.match(check(env, rest).join(), message));
+  }
+
+  it('refuses while changelog files wait for the release pull request', () => {
+    const root = t.repository();
+    t.write(path.join(root, 'changelog.d/1-x.md'), 'bump: fix\n\n- x\n');
+    assert.match(check({}, { root }).join(), /release pull request first/);
+  });
+
+  it('compares npm versions as numbers', () => {
+    assert.ok(atLeast('11.19.1', '11.5.1'));
+    assert.ok(!atLeast('10.9.9', '11.5.1'));
+  });
+
+  it('release() sends nothing when refused', async () => {
+    const server = await t.registry();
+    try {
+      const root = t.repository();
+      const { dir } = t.packed();
+      await assert.rejects(
+        release({ root, dir, tag: 'latest', env: { ...ciEnv, ...server.env, GITHUB_REF: 'refs/heads/x' }, npmVersion: '11.19.1', registry: server.url, provenance: false }),
+        /refusing to publish[\s\S]*not on master/,
+      );
+      assert.deepEqual(server.puts, []);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+describe('publication against a local registry, with the real npm', () => {
+  const publish = (server, { dir, manifest }) =>
+    publishAll({ dir, manifest, tag: 'next', registry: server.url, provenance: false, env: server.env });
+  const statuses = results => results.map(r => `${r.name}:${r.status}`);
+
+  it('stops at a failure, reports it, and resumes without publishing a version twice', async () => {
+    let failing = true;
+    const server = await t.registry({ reject: name => failing && name === '@demo/b' });
+    try {
+      const release1 = t.packed();
+      assert.deepEqual(statuses(await publish(server, release1)), ['@demo/a:published', '@demo/b:failed']);
+      failing = false;
+      const before = server.puts.length;
+      assert.deepEqual(statuses(await publish(server, release1)), ['@demo/a:already-published', '@demo/b:published']);
+      assert.deepEqual(server.puts.slice(before), ['@demo/b']);
+      assert.deepEqual(statuses(await publish(server, release1)), ['@demo/a:already-published', '@demo/b:already-published']);
+      assert.equal(server.store.get('@demo/a')['dist-tags'].next, '1.0.0');
+      assert.equal(server.store.get('@demo/b').versions['1.0.0'].dependencies['@demo/a'], '^1.0.0');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('leaves the next package untouched after a failure', async () => {
+    const server = await t.registry({ reject: name => name === '@demo/a' });
+    try {
+      assert.deepEqual(statuses(await publish(server, t.packed())), ['@demo/a:failed', '@demo/b:not-attempted']);
+      assert.ok(!server.puts.includes('@demo/b'));
+    } finally {
+      server.close();
+    }
+  });
+
+  it('publishes nothing when a version already holds other content', async () => {
+    const server = await t.registry();
+    try {
+      await publish(server, t.packed());
+      const before = server.puts.length;
+      await assert.rejects(publish(server, t.packed({ marker: ' changed' })), /other content.*Nothing was published/);
+      assert.equal(server.puts.length, before);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('does not take an unreadable registry for an empty one', async () => {
+    await assert.rejects(
+      publishAll({ ...t.packed(), tag: 'next', registry: 'http://127.0.0.1:1/', env: {}, npm: () => assert.fail('npm ran') }),
+    );
+  });
+});
+
+describe('preflight', () => {
+  const env = { GITHUB_REPOSITORY: 'example/suite', GITHUB_SHA: 'abc123', GITHUB_TOKEN: 'dummy' };
+  const run = (environment, runs = 1) =>
+    preflight({
+      env,
+      environment: 'npm-publish',
+      fetchImpl: async url => {
+        const body = String(url).includes('/environments/') ? environment : { total_count: runs };
+        return { status: body ? 200 : 404, ok: Boolean(body), json: async () => body };
+      },
+    });
+  const gate = { protection_rules: [{ type: 'required_reviewers', reviewers: [{}] }], deployment_branch_policy: {} };
+
+  it('passes with a protected environment and green CI', async () => assert.deepEqual(await run(gate), []));
+  it('fails without the environment', async () => assert.match((await run(undefined)).join(), /does not exist/));
+  it('fails without a reviewer', async () =>
+    assert.match((await run({ ...gate, protection_rules: [] })).join(), /no required reviewer/));
+  it('fails when every branch may deploy', async () =>
+    assert.match((await run({ ...gate, deployment_branch_policy: null })).join(), /every branch/));
+  it('fails without a successful CI run', async () => assert.match((await run(gate, 0)).join(), /no successful run/));
+});
+
+describe('this repository', () => {
+  const packages = workspaces(ROOT);
+  const root = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+
+  it('has one version and the metadata npm asks for in every package', () => {
+    commonVersion(packages);
+    for (const { dir, manifest } of packages) {
+      const at = path.relative(ROOT, dir).split(path.sep).join('/');
+      assert.equal(manifest.repository.directory, at);
+      assert.equal(manifest.license, root.license);
+      assert.equal(manifest.publishConfig.access, 'public');
+      assert.ok(manifest.homepage && manifest.bugs.url && manifest.files.includes('NOTICE'), at);
+      for (const file of ['README.md', 'NOTICE']) assert.ok(fs.existsSync(path.join(dir, file)), `${at}/${file}`);
+      assert.equal(fs.readFileSync(path.join(dir, 'LICENSE'), 'utf8'), fs.readFileSync(path.join(ROOT, 'LICENSE'), 'utf8'));
+    }
+  });
+
+  it('refuses npm publish from a package directory', () => {
+    for (const { dir, manifest } of packages) {
+      assert.equal(manifest.scripts.prepublishOnly, 'node ../../scripts/release/refuse-publish.cjs', manifest.name);
+      assert.equal(manifest.scripts.prepublish, manifest.scripts.prepublishOnly, manifest.name);
+    }
+    const run = spawnSync('npm', ['publish', '--dry-run'], { cwd: packages[0].dir, encoding: 'utf8' });
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /Publishing from a package directory is disabled/);
+  });
+
+  it('gives the publishing right to one job only, behind the environment, with pinned actions and no secret', () => {
+    const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/release.yml'), 'utf8');
+    const [head, publishJob] = workflow.split(/^ {2}publish:$/m);
+    assert.ok(!/id-token/.test(head.replace(/^#.*$/gm, '')));
+    assert.match(publishJob, /id-token: write/);
+    assert.match(publishJob, /environment: npm-publish/);
+    assert.ok(!/yarn|npm (ci|install)/.test(publishJob.replace(/^\s*#.*$/gm, '')));
+    assert.ok(!/secrets\./.test(workflow));
+    assert.match(workflow, /dry_run:[\s\S]*?default: true/);
+    assert.ok(!/^\s+(push|pull_request|pull_request_target|schedule|release|workflow_call):/m.test(workflow));
+    for (const [, use] of workflow.matchAll(/uses: (\S+)/g)) assert.match(use, /@[0-9a-f]{40}$/);
+  });
+});
+

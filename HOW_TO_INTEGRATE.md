@@ -61,6 +61,21 @@ Until npm publication (D5), in the adopter's backend and app packages, and the *
 
 Use the commit pinned by the suite plugin you install, or the latest commit of `master`.
 
+### From the git pin to npm
+
+Only once the packages are on npm (check `npm view @gcp-backstage/backstage-plugin-gcp-core-node versions`; until then
+keep the pin). In one pull request:
+
+1. In each `package.json` that names a gcp-core package, replace the git spec with a range:
+   `"@gcp-backstage/backstage-plugin-gcp-core-node": "^<version>"`. Move all gcp-core packages together.
+2. Remove the gcp-core entries from the root `resolutions`. Keep them while a suite plugin you install still declares a
+   git spec: without them Yarn would install a second copy of gcp-core for that plugin. In that case point them at the
+   npm range instead of the commit, and remove them once every plugin has moved.
+3. `yarn install`, then `yarn why @gcp-backstage/backstage-plugin-gcp-core-node`: one version, from npm.
+
+Before 1.0.0, `^0.3.0` takes `0.3.x` and not `0.4.0`: a new minor version is a change to read in the
+[changelog](CHANGELOG.md) and to take on purpose. Release process: [docs/RELEASING.md](docs/RELEASING.md).
+
 **Screens.** The suite's frontend packages are built on [`@backstage/ui`](https://ui.backstage.io), a peer dependency
 of `gcp-core-react` (`^0.20.0`, the version of Backstage 1.57.4): the app provides the one copy. In both frontend
 systems (new and legacy), an app created with `@backstage/create-app` for that release already has the two lines
