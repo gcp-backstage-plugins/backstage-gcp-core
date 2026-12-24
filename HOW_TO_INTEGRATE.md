@@ -202,8 +202,19 @@ for group reads.
     e-mail claimed by several entities (it reaches nobody and the directory says `unknown`), but it cannot tell the
     only claimant from an impostor: allow `User` entities only from your organization sync (catalog rules,
     `catalog.rules`), as for `trustCatalogGroups`, or use `smtp`.
+  - **Users and groups in the catalog are yours to provide.** gcp-core and the suite plugins import no user and no
+    group: fill the catalog with `User` and `Group` entities with your own entity provider (or the Backstage one for
+    your identity provider). Each user needs a `spec.profile.email` that no other `User` entity carries. An e-mail
+    claimed by two `User` entities is refused as ambiguous: the signed-in user's calls are refused
+    (`UNAUTHENTICATED`), and the `catalog` directory does not know that person.
+  - **Directory `catalog` is a degraded mode**, not a source of truth about people. A user it finds is always
+    `active`, so it never reports a leaver. A user it does not find (removed from the catalog, no e-mail, an
+    ambiguous e-mail) is `unknown`, never `inactive`; a plugin may still read "not found" as a departure. Attributes
+    come from the entity's `metadata.labels`, so they are limited to what a label can hold
+    ([descriptor format](https://backstage.io/docs/features/software-catalog/descriptor-format#labels-optional)). If
+    eligibility or leaver detection matters, use `http`, `ldap` or `google-workspace`.
   - Directory `http`: a URL template with `{email}`, bearer, header or OAuth2 client-credentials auth, `fields`
-    (dotted paths) and an optional `managerLookup`; `catalog` reads `User` entities. The status at `fields.active`
+    (dotted paths) and an optional `managerLookup`; `catalog` reads `User` entities (above). The status at `fields.active`
     is `active` when it is in `activeValues` (default `true`, `active`, `ACTIVE`, `1`), `inactive` when it is in
     `inactiveValues` (default `false`, `inactive`, `INACTIVE`, `0`), and `unknown` otherwise: only a value you list
     can make a person purgeable, so list your directory's leaver values (e.g. `terminated`) in `inactiveValues`.
