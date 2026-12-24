@@ -13,6 +13,7 @@ const b64 = (s: string) => Buffer.from(s).toString('base64');
 const fetch: FetchLike = async (u, init) => {
   const url = new URL(u);
   const json = (v: unknown) => ({ status: 200, ok: true, text: async () => JSON.stringify(v) });
+  if (url.pathname.endsWith('/repository/branches/main')) return json({ commit: { id: 'head1' } });
   if (url.pathname.includes('/repository/files/')) return json({ content: b64('a = 1\n'), encoding: 'base64', last_commit_id: 'c1' });
   if (url.pathname.endsWith('/contents/x.tf')) return json({ type: 'file', content: b64('a = 1\n'), encoding: 'base64' });
   if (url.pathname.startsWith('/people/')) return json({ status: 'active' });

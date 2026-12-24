@@ -39,6 +39,7 @@ describe('GitLab GitOps provider', () => {
   const P = '/api/v4/projects/grp%2Fiac';
   const route: Route = (method, url) => {
     if (method === 'GET' && url.pathname === P) return { json: { default_branch: 'main' } };
+    if (method === 'GET' && url.pathname === `${P}/repository/branches/main`) return { json: { commit: { id: 'head1' } } };
     if (method === 'GET' && url.pathname === `${P}/repository/files/env%2Fa.json`) {
       return { json: { content: b64('{"a":1}\n'), encoding: 'base64', last_commit_id: 'c0ffee' } };
     }
@@ -68,7 +69,9 @@ describe('GitLab GitOps provider', () => {
     expect(r.status).toBe('opened');
     expect(r.changeRequest).toEqual({ repository: 'grp/iac', id: '9', url: 'https://gitlab.example.com/grp/iac/-/merge_requests/9', branch: 'gcp-core/change-1' });
     const commit = seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body;
-    expect(commit).toMatchObject({ branch: 'gcp-core/change-1', start_branch: 'main', commit_message: 'Allow bigquery' });
+    // The branch starts from the commit the files were read at, never from whatever the branch name points to by now.
+    expect(commit).toMatchObject({ branch: 'gcp-core/change-1', start_sha: 'head1', commit_message: 'Allow bigquery' });
+    expect(seen.filter(s => s.url.pathname.includes('/repository/files/')).map(s => s.url.searchParams.get('ref'))).toEqual(['head1', 'head1', 'head1']);
     expect(commit.actions.map((a: any) => [a.action, a.file_path])).toEqual([
       ['update', 'env/a.json'],
       ['create', 'env/new.txt'],
@@ -412,6 +415,7 @@ describe('links returned by the Git host are kept only when they are https', () 
   it('GitLab merge request and pipeline URLs', async () => {
     const P = '/api/v4/projects/grp%2Fiac';
     const { fetch } = host((method, url) => {
+      if (method === 'GET' && url.pathname === `${P}/repository/branches/main`) return { json: { commit: { id: 'head1' } } };
       if (method === 'GET' && url.pathname === `${P}/repository/files/env%2Fa.json`) return { json: { content: b64('{"a":1}\n'), encoding: 'base64', last_commit_id: 'c' } };
       if (method === 'POST' && url.pathname === `${P}/repository/commits`) return { status: 201, json: {} };
       if (method === 'POST' && url.pathname === `${P}/merge_requests`) return { status: 201, json: { iid: 9, web_url: SCRIPT_URL } };

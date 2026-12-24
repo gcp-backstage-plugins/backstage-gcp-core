@@ -3,6 +3,8 @@ import { GcpCoreError, GitOpsChangeResult, safeErrorSummary } from '@gcp-backsta
 import type { CloudIdentityGroupsClient, ServiceUsageClient } from '../clients';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from '../gitops';
 import { planMutations } from '../gitops/mutations';
+import { repoPath } from '../gitops/real';
+import { assertNotMoved, expectedVersions, UNVERSIONED, versioned } from '../gitops/versions';
 import type { AuditLog } from '../helpers/audit';
 import { insideShadowWrite, isAuditAfterWriteError, shadowWrite } from '../helpers/shadowWrite';
 import type { GcpItsmHook } from '../itsm';
@@ -111,13 +113,18 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
     getPipelineStatus: ref => provider.getPipelineStatus(ref),
     async openChangeRequest(request) {
       // The request as it was made: the caller may reuse or change its object while this runs.
-      const input = { ...request };
+      const input = { ...request, ...(request.expectedVersions ? { expectedVersions: structuredClone(request.expectedVersions) } : {}) };
       const asked = input.autoMerge === true;
       const environments = Array.isArray(ctx.autoMergeEnvironments) ? ctx.autoMergeEnvironments : [];
       const allowed = asked && input.environment !== undefined && environments.includes(input.environment);
+      // A value that names no version must not count as one, whatever the provider does with it.
+      expectedVersions(input, repoPath);
+      // Without the versions of what it was built from, a change is never merged without a person: enforced here too,
+      // for a provider of the adopter that does not know the rule.
+      const unversioned = allowed && !versioned(input);
       // The operator's switch, not the caller or the provider, decides whether the forge may be asked.
       const { autoMerge: wanted, ...rest } = input;
-      const forwarded: GitOpsChangeRequestInput = wanted === undefined ? rest : { ...rest, autoMerge: allowed };
+      const forwarded: GitOpsChangeRequestInput = wanted === undefined ? rest : { ...rest, autoMerge: allowed && !unversioned };
       const refused = asked && !allowed ? { autoMerge: 'not_allowed' as const } : {};
       const requested = asked ? { autoMerge: allowed ? 'requested' : 'not_allowed', environment: input.environment } : {};
       const event = {
@@ -135,14 +142,23 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
         });
         if (!r.executed) return { status: 'shadow_skip', files: [], ...refused };
         // What the provider says it did wins over what it was asked.
-        const unasked = !allowed && !['unsupported_or_blocked', 'not_allowed', undefined].includes(r.result.autoMerge);
+        const forbidden = !allowed || unversioned;
+        const unasked = forbidden && !['unsupported_or_blocked', 'not_allowed', undefined].includes(r.result.autoMerge);
         if (!allowed && !unasked) return { ...r.result, ...refused };
         if (r.result.status !== 'opened') return r.result;
+        if (unversioned && !unasked) {
+          const warnings = [...(r.result.warnings ?? []).filter(w => w !== UNVERSIONED), UNVERSIONED];
+          return auditAutoMerge(provider.id, input, { ...r.result, autoMerge: 'unsupported_or_blocked', warnings }, ctx);
+        }
         const result = unasked
           ? { ...r.result, warnings: [...(r.result.warnings ?? []), 'the provider reports auto-merge although it was not allowed to ask: check the change request'] }
           : r.result;
         return auditAutoMerge(provider.id, input, result, ctx);
       }
+      await assertNotMoved(expectedVersions(input, repoPath), async p => {
+        const file = await provider.readFileVersion(input.repository, p, input.baseBranch);
+        return file ? file.version : null;
+      });
       const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p, input.baseBranch));
       if (files.length === 0) return { status: 'no_change', files, ...refused };
       await shadowWrite({ ...ctx, ...event, details: { ...event.details, files: files.map(f => f.path) }, write: async () => undefined });

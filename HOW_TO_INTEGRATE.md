@@ -148,8 +148,38 @@ for group reads.
   - Every configured URL must be `https://` without credentials (`http://localhost` is accepted outside
     production); redirects are never followed, so configure the final URL. The shared client refuses any other URL
     at call time too, and `GcpCoreService.http` sends the backend's Google token to `https://*.googleapis.com` only.
+  - **GitOps: the change is opened on the files as they were read.** The built-in providers resolve the commit of the
+    target branch once, read every file at that commit and create the source branch from it (GitLab `start_sha`, GitHub
+    the parent of the commit), so a merge landing meanwhile is never overwritten. A plugin that decided on an earlier
+    read also says what it read: `version` of `readFileVersion(repository, path, baseBranch)`, given back as
+    `expectedVersions: { [path]: version }`, with `null` for a file that was absent (and every file written must be
+    named, even a new one). If one of them changed, was deleted, renamed or created since, nothing is written and the
+    call fails with `CONFLICT`, `details.reason: 'file_moved'` and `details.paths`: read again and start over. A target
+    branch that moved without touching those files is not a conflict. A branch that already exists is a `CONFLICT` too
+    (`details.reason: 'branch_exists'`) and is never written to nor deleted: give each request its own branch name.
+    **Without `expectedVersions`**, a mutation built from an earlier read (a whole file replaced, say) can undo what was
+    merged since with no conflict: a person has to read the diff, so auto-merge is not asked. A provider you override
+    must give `version` and honour `expectedVersions` itself.
+    When the answer to a write is lost, gcp-core deletes the branch if it holds what it wrote and has no open change
+    request, so that the same request can be made again; if the forge cannot be reached for that either, or applies the
+    write later, the branch stays and the next attempt says `branch_exists`: delete it by hand or use another name.
+  - **What a later merge does.** Once the change request is open, the forge merges it three ways against the target as
+    it is then: changes to other lines are both kept; changes to the same lines are a conflict, which blocks the merge
+    and an auto-merge with it (GitLab: [merge conflicts](https://docs.gitlab.com/user/project/merge_requests/conflicts/);
+    GitHub: [merge conflicts](https://docs.github.com/en/pull-requests/reference/merge-conflicts)). Nothing is undone
+    silently, but a clean merge is not a checked one: two changes to different lines can be wrong together. Where that
+    matters, have the pipeline test the merged result. GitLab: with the **Merge commit** method, turn on
+    [merged results pipelines](https://docs.gitlab.com/ci/pipelines/merged_results_pipelines/) (Premium or Ultimate;
+    this tests the target as it was when the pipeline ran, and
+    [merge trains](https://docs.gitlab.com/ci/pipelines/merge_trains/) test it in merge order). With the semi-linear or
+    fast-forward method, auto-merge is cancelled when the target moves, unless automatic rebase is on, which does not
+    run the pipeline again ([merge methods](https://docs.gitlab.com/user/project/merge_requests/methods/)). GitHub: in
+    the ruleset, require status checks with **Require branches to be up to date before merging**
+    ([rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)).
   - **GitOps auto-merge** (off by default). `gcpCore.gitops.autoMerge.environments` lists the environments where a
-    plugin may ask the forge to merge its change request (`autoMerge: true` with `environment`, matched exactly).
+    plugin may ask the forge to merge its change request (`autoMerge: true` with `environment`, matched exactly, and
+    `expectedVersions` naming every file written: without it the change request is opened, the forge is not asked and
+    the result says `unsupported_or_blocked` with a warning).
     **A change may then merge without any human review**: the forge applies its own rules and nothing more. The result
     says `enabled`, `unsupported_or_blocked` (the change request stays open, with a warning that says why), `unknown`
     (a merge is in progress, or the forge did not confirm and the state could not be settled: **check the change
