@@ -387,7 +387,8 @@ Packages published before the failure stay; because dependencies go first, each 
 Copy `scripts/release/` and `.github/workflows/release.yml`; nothing in them names this repository (the checks of
 `release.test.cjs` read the packages found under `plugins/`). Each repository needs: `plugins/*` workspaces with one
 version, the Yarn release of `yarnPath`, a `ci.yml` workflow that can be started by hand (`workflow_dispatch`), `changelog.d/`, `CHANGELOG.md`, and in each package
-`README.md`, `LICENSE`, `NOTICE`, `repository`, `homepage`, `bugs`, `publishConfig.access`, a `prepack` that builds, and
-the two `prepublish` scripts. Remove `private: true` from every package to publish: it hides the package from the tool,
+`README.md`, `LICENSE`, `NOTICE`, `repository`, `homepage`, `bugs`, `publishConfig.access`, a `prepack` that builds, the
+two `prepublish` scripts, and a `files` list (`dist`, `NOTICE`, and what else it ships): the `-common` packages too,
+without it their sources are packed and refused. Remove `private: true` from every package to publish: it hides the package from the tool,
 silently. Dependencies on another repository of the suite must be npm ranges, not git pins: the pack check refuses
 those. Then the same settings and first publication, with its own names.
