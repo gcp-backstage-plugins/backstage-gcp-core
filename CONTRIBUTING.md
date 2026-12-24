@@ -36,7 +36,8 @@ file is the way in for everyone. The project is **pre-alpha**: the code is built
    | `Node (install, tsc, lint, test, build)` | Node version (`engines`), `yarn install --immutable` (fails if `yarn.lock` is stale, with the cache of `actions/setup-node`), `yarn tsc`, `yarn lint` (with the ADR 0001 import boundaries), `yarn test --coverage` against a PostgreSQL 16 service container (locally `scripts/with-test-postgres.sh` starts a throwaway cluster; without PostgreSQL 16 the step is INCOMPLETE), `yarn build`, `yarn check:generated` |
 
    `yarn check:generated` runs every root script named `check:generated:<name>`; registered: `check:generated:diagrams`
-   (the `.excalidraw` and `.svg` of `docs/diagrams/` match their `architecture.json` source).
+   (each `.svg` of `docs/diagrams/` is the stamped export of its `.excalidraw` scene; how to regenerate them:
+   [docs/diagrams/README.md](docs/diagrams/README.md)).
    `harness.yml` adds the `docs` job (zizmor, relative links, operator decisions, job timeouts) and the `security` job
    (SAST, dependency scan, secrets). Every workflow pins its actions by full SHA, declares
    `permissions` and a `timeout-minutes` per job (`contents: read` only for these two jobs).
