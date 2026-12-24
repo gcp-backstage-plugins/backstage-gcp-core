@@ -109,12 +109,15 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
     readFileVersion: (...a) => provider.readFileVersion(...a),
     getChangeRequestState: ref => provider.getChangeRequestState(ref),
     getPipelineStatus: ref => provider.getPipelineStatus(ref),
-    async openChangeRequest(input) {
+    async openChangeRequest(request) {
+      // The request as it was made: the caller may reuse or change its object while this runs.
+      const input = { ...request };
       const asked = input.autoMerge === true;
       const environments = Array.isArray(ctx.autoMergeEnvironments) ? ctx.autoMergeEnvironments : [];
       const allowed = asked && input.environment !== undefined && environments.includes(input.environment);
       // The operator's switch, not the caller or the provider, decides whether the forge may be asked.
-      const forwarded = input.autoMerge === undefined ? input : { ...input, autoMerge: allowed };
+      const { autoMerge: wanted, ...rest } = input;
+      const forwarded: GitOpsChangeRequestInput = wanted === undefined ? rest : { ...rest, autoMerge: allowed };
       const refused = asked && !allowed ? { autoMerge: 'not_allowed' as const } : {};
       const requested = asked ? { autoMerge: allowed ? 'requested' : 'not_allowed', environment: input.environment } : {};
       const event = {
@@ -131,9 +134,14 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
           outcomeOf: res => ({ outcome: res.status === 'opened' ? 'executed' : res.status }),
         });
         if (!r.executed) return { status: 'shadow_skip', files: [], ...refused };
-        if (!allowed) return { ...r.result, ...refused };
+        // What the provider says it did wins over what it was asked.
+        const unasked = !allowed && !['unsupported_or_blocked', 'not_allowed', undefined].includes(r.result.autoMerge);
+        if (!allowed && !unasked) return { ...r.result, ...refused };
         if (r.result.status !== 'opened') return r.result;
-        return auditAutoMerge(provider.id, input, r.result, ctx);
+        const result = unasked
+          ? { ...r.result, warnings: [...(r.result.warnings ?? []), 'the provider reports auto-merge although it was not allowed to ask: check the change request'] }
+          : r.result;
+        return auditAutoMerge(provider.id, input, result, ctx);
       }
       const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p, input.baseBranch));
       if (files.length === 0) return { status: 'no_change', files, ...refused };

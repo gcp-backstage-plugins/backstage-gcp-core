@@ -85,12 +85,13 @@ export interface GitOpsChangeResult {
   warnings?: string[];
   /**
    * Set only when auto-merge was asked for and the change request was opened (or `not_allowed`). `enabled`: the forge
-   * accepted to merge it once its own rules are met, or has already merged it; `unsupported_or_blocked`: it stays open
-   * for a manual merge; `unknown`: the forge did not confirm and the state could not be settled, so it may or may not
-   * merge (check the change request); `not_allowed`: the operator switch is off for this environment, the forge was
-   * not asked.
+   * accepted to merge it once its own rules are met, or has merged it after the request. `already_set`,
+   * `already_merged`: somebody else had done it; nothing was asked or taken (a warning says so).
+   * `unsupported_or_blocked`: it stays open for a manual merge. `unknown`: a merge is in progress, or the forge did not
+   * confirm and the state could not be settled, so it may or may not merge (check the change request). `not_allowed`:
+   * the operator switch is off for this environment, the forge was not asked.
    */
-  autoMerge?: 'enabled' | 'unsupported_or_blocked' | 'unknown' | 'not_allowed';
+  autoMerge?: 'enabled' | 'already_set' | 'already_merged' | 'unsupported_or_blocked' | 'unknown' | 'not_allowed';
 }
 
 /** CI pipeline state of a change request, normalised across providers. */
