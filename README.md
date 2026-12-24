@@ -24,20 +24,19 @@
 </p>
 
 > [!IMPORTANT]
-> Pre-alpha: the contracts and simulators ship (M1); the real Google, ITSM and GitOps modes are being built. Not on npm yet. See [Progress](#progress).
+> Pre-alpha: the contracts, the simulators and the real Google, ITSM, GitOps, directory and notification modes are in the code; the REST plugin, the UI kit and the adopter kit are being completed. Not on npm yet. See [Progress](#progress).
 
 **TL;DR**: five Backstage plugins (Gemini Code Assist licences, Looker seats, spend protection, API allowlist, Apigee
 explorer) all need the same things: Google credentials without keys, the list of projects a user may touch, a ticket
 or a merge request for each change, a way to run writes in shadow first, an audit trail. gcp-core provides them once,
 as a Backstage **service** (`gcpCoreServiceRef`) and three libraries, each part with a deterministic simulated twin so
 that everything runs with zero cloud in development. Adopters replace any part (an internal CMDB, an in-house ITSM)
-by overriding the service factory, without forking. Status: **pre-alpha** — the contracts and simulators ship (M1);
-the real Google, ITSM and GitOps modes are being built (see [Progress](#progress)).
+by overriding the service factory, without forking. Status: **pre-alpha**, the REST
+plugin, the UI kit and the adopter kit are being completed (see [Progress](#progress)).
 
 ## What it changes, concretely
 
-The target once LOT-004 ships; in this pre-alpha only the simulated twins, the helpers and the contracts work
-(see [Progress](#progress)).
+What the code does today, in pre-alpha; what is left is in [Progress](#progress).
 
 | Without it | With it |
 |---|---|
@@ -46,22 +45,58 @@ The target once LOT-004 ships; in this pre-alpha only the simulated twins, the h
 | Changes are made by hand, tickets are written afterwards | **ITSM hook** (Jira Data Center and Cloud, GitLab, GitHub, webhook) and **GitOps provider** (GitLab MR, GitHub PR, pipeline status) |
 | A first run on production is a leap of faith | **Shadow mode by default**: every external write goes through `shadowWrite()`, skipped writes are audited as `shadow_skip` |
 | Every plugin has its own audit table, CSV export and job locking | Shared **append-only audit**, **formula-safe CSV**, **PostgreSQL advisory locks**, **call telemetry** |
-| Local development needs a cloud project | A **simulated twin** of every dependency: `yarn start` with zero cloud |
+| Local development needs a cloud project | A **simulated twin** of every dependency: no cloud project needed |
 
 ## How it works
 
-![Architecture: suite plugins inject gcpCoreServiceRef from gcp-core-node, which holds auth, the project access resolver (IAM, groups, catalog, composite, cache, scope), ITSM, GitOps, directory, notifications, Google clients and helpers, each with a simulated twin; it calls Google Cloud APIs and third parties, and the plugins' PostgreSQL holds audit, telemetry and job locks; gcp-core-common holds the isomorphic contracts; the optional gcp-core-backend serves REST to the gcp-core-react ProjectPicker. The real modes are planned, the contracts and simulators are shipped](docs/diagrams/architecture.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/functional-dark.svg">
+  <img src="docs/diagrams/functional.svg" width="100%" alt="The path of one request. A portal user asks a suite plugin for a change; the plugin asks gcp-core whether this person may act on this project (IAM, groups or catalog, inside the configured scope). No: the plugin refuses. Yes: the plugin asks to write through shadowWrite(). With shadow mode on, the default, nothing is sent; with it off, the write goes to Google Cloud, a ticket, a change request or a message. Both cases go to the audit log. The adopter's platform team sets the modes, the scope and shadow mode, or replaces parts">
+</picture>
 
-Source: [`docs/diagrams/architecture.json`](docs/diagrams/architecture.json) (Excalidraw, rendered by
-`python3 .harness/scripts/diagrams-render.py`). Decisions: [ADR 0001](docs/adr/0001-architecture-and-packages.md)
-(packages), [ADR 0003](docs/adr/0003-gcp-core-is-a-service-not-a-plugin.md) (a service, not a plugin).
+The path of one request, with a plugin that acts on a project:
+
+1. A portal user asks a **suite plugin** (its own repository) for a change.
+2. **Project access**: the plugin asks gcp-core which projects this person may read, configure or administer. The
+   answer comes from IAM roles, Cloud Identity groups, catalog ownership or a mix of them, is limited to
+   `scopeProjects` / `scopeFolders`, and is cached. A project that is not in the answer: the plugin refuses.
+3. **Write boundary**: every external write goes through `shadowWrite()`. With shadow mode **on** (the default),
+   nothing is sent. With it **off**, the write reaches Google Cloud, a ticket, a change request or a message.
+4. **Audit log**: who, what, target, and whether it was sent, failed or skipped (`shadow_skip`). Each plugin gives
+   its own log to `shadowWrite()`; gcp-core's own writes are audited once the adopter passes `overrides.audit`, and
+   only logged until then.
+
+The **platform team** that installs the suite sets the modes, the scope and shadow mode under `gcpCore`, or replaces
+a part with its own (`gcpCoreServiceFactory({ overrides })`). With no settings, outside production, every part is
+simulated or only logs: no cloud, and nothing leaves. In production a missing mode stops the backend at start.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-dark.svg">
+  <img src="docs/diagrams/architecture.svg" width="100%" alt="What the repository is made of. docs/suite/SUITE.md is the contract the suite plugins follow. gcp-core-react, the UI kit, calls the optional gcp-core-backend over REST, which injects the service of gcp-core-node; gcp-core-common is imported by the three others. gcp-core-node calls Google Cloud APIs, the company's tracker, Git forge, webhook, directory and mail, and uses the adopter's Backstage: app-config, catalog, notifications, PostgreSQL. The adopter kit (HOW_TO_INTEGRATE.md, templates/) is copied into that Backstage. The CI calls the reusable workflows of the Belayline harness">
+</picture>
 
 | Package | Role | What it holds |
 |---|---|---|
-| `@gcp-backstage/backstage-plugin-gcp-core-common` | isomorphic | types, access levels, `gcp.core.*` permissions, error envelope, CSV sanitizer, Zod contracts |
+| `@gcp-backstage/backstage-plugin-gcp-core-common` | isomorphic | types, access levels, `gcp.core.*` permissions, error envelope, redaction, CSV sanitizer, Zod contracts |
 | `@gcp-backstage/backstage-plugin-gcp-core-node` | backend library | `gcpCoreServiceRef`, resolvers, clients and their simulated twins, helpers |
 | `@gcp-backstage/backstage-plugin-gcp-core-backend` | backend plugin (optional) | REST `/api/gcp-core/v1`: health, my projects |
 | `@gcp-backstage/backstage-plugin-gcp-core-react` | frontend library | `ProjectPicker`, `KpiTile`, `AuditLogTable`, `StatusChip`, `CsvExportButton`, theme tokens |
+
+Around the packages:
+
+- **Suite plugins**, in their own repositories, follow [`docs/suite/SUITE.md`](docs/suite/SUITE.md), render the UI kit
+  and inject the service; they pin these packages by commit.
+- **`gcp-core-node`** calls Google Cloud APIs with keyless credentials (ADC), and the company's tracker, Git forge,
+  webhook, directory and mail server, each chosen by configuration. From the adopter's Backstage it uses the
+  configuration, the catalog, the notifications and, for the audit, telemetry and job-lock helpers, PostgreSQL.
+- **The adopter kit** ([HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md), [`templates/`](templates/)) is copied into the
+  adopter's repository: configuration, wiring, Terraform IAM, CI jobs.
+- **The CI** (`.github/workflows/`) runs the repository checks, the build and the tests on PostgreSQL, and calls the
+  reusable workflows of the [Belayline](https://github.com/francoisgn/belayline-agentic-harness) harness.
+
+Diagram sources and how to regenerate them: [docs/diagrams/README.md](docs/diagrams/README.md). Decisions:
+[ADR 0001](docs/adr/0001-architecture-and-packages.md) (packages),
+[ADR 0003](docs/adr/0003-gcp-core-is-a-service-not-a-plugin.md) (a service, not a plugin).
 
 ## Progress
 
