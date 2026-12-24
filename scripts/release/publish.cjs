@@ -146,4 +146,4 @@ async function release({ root, dir, tag, env, npmVersion, ...options }) {
   return publishAll({ dir, manifest, tag, env, ...options });
 }
 
-module.exports = { NPM_REGISTRY, MIN_NPM, atLeast, repositorySlug, refusals, compareVersions, published, publishAll, release };
+module.exports = { NPM_REGISTRY, MIN_NPM, atLeast, repositorySlug, refusals, compareVersions, lookup, published, publishAll, runNpm, release };

@@ -1,7 +1,7 @@
 'use strict';
 // Run: node --test scripts/release/release.test.cjs (needs npm and tar; no network outside 127.0.0.1).
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
@@ -10,6 +10,7 @@ const { nextVersion, applyVersion } = require('./version.cjs');
 const { checkTarball, checkRelease, packAll } = require('./pack.cjs');
 const { refusals, publishAll, release, atLeast } = require('./publish.cjs');
 const { preflight } = require('./preflight.cjs');
+const first = require('./first.cjs');
 const t = require('./testing.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -391,6 +392,184 @@ describe('preflight', () => {
   it('fails when every branch may deploy', async () =>
     assert.match((await run({ ...gate, deployment_branch_policy: null })).join(), /every branch/));
   it('fails without a successful CI run', async () => assert.match((await run(gate, 0)).join(), /no successful run/));
+});
+
+describe('first publication', () => {
+  const BOOT = '1.0.0-bootstrap.0';
+  const setup = async ({ version = BOOT, reject, fail = () => false, staged = [] } = {}) => {
+    const server = await t.registry({ reject });
+    const root = t.repository();
+    const state = t.temp();
+    const { dir } = t.packed({ version });
+    const calls = [];
+    const said = [];
+    // Stands for the npm commands that only the real registry knows: stage, trust, deprecate, dist-tag.
+    const npm = async args => {
+      calls.push(args.filter(a => a !== '--registry' && a !== server.url).join(' '));
+      if (fail(args)) return 1;
+      if (args[0] === 'publish') return runReal(args);
+      if (args[0] === 'stage' && args[1] === 'publish') {
+        const name = args[2].includes('demo-a') ? '@demo/a' : '@demo/b';
+        server.store.set(name, { name, versions: { '0.0.0-stage': {} }, 'dist-tags': { latest: '0.0.0-stage' } });
+        staged.push({ id: `id-${name.at(-1)}`, packageName: name, version });
+      }
+      if (args[0] === 'stage' && args[1] === 'reject') staged.splice(staged.findIndex(i => i.id === args[2]), 1);
+      if (args[0] === 'deprecate') {
+        const [, name, v] = /^(.*)@([^@]+)$/.exec(args[1]);
+        server.store.get(name).versions[v].deprecated = args[2];
+      }
+      if (args[0] === 'dist-tag') delete server.store.get(args[2])['dist-tags'][args[3]];
+      return 0;
+    };
+    const runReal = args =>
+      new Promise(resolve => spawn('npm', args, { env: server.env, stdio: 'ignore' }).on('close', resolve));
+    const capture = async args => JSON.stringify(staged.filter(i => i.packageName === args[2]));
+    const context = { root, state, dir, registry: server.url, npm, capture, log: line => said.push(line), delay: 0 };
+    return { server, context, calls, said, staged, output: () => said.join('\n') };
+  };
+  const run = async (options, body) => {
+    const s = await setup(options);
+    try {
+      await body(s);
+    } finally {
+      s.server.close();
+    }
+  };
+
+  it('takes a package by its directory or the end of its name, and refuses another word', () => {
+    const root = t.repository();
+    assert.equal(first.find(root, 'a').name, '@demo/a');
+    assert.throws(() => first.find(root, 'c'), /no package "c"/);
+  });
+
+  it('bootstrap publishes what is left, and a second run after a failure sends only that', () => {
+    let failing = true;
+    return run({ reject: name => failing && name === '@demo/b' }, async ({ server, context, output }) => {
+      await assert.rejects(first.bootstrap(context), /run the same command again/);
+      failing = false;
+      const before = server.puts.length;
+      await first.bootstrap(context);
+      assert.deepEqual(server.puts.slice(before), ['@demo/b']);
+      assert.equal(server.store.get('@demo/b')['dist-tags'].bootstrap, BOOT);
+      assert.match(output(), /@demo\/a: skipped, already holds 1\.0\.0-bootstrap\.0/);
+    });
+  });
+
+  it('bootstrap leaves out a package that has a trusted publisher, and takes a new bootstrap number', () =>
+    run({}, async ({ server, context }) => {
+      first.trusted(context, 'a');
+      await first.bootstrap(context);
+      assert.deepEqual(server.puts, ['@demo/b']);
+      const next = { ...context, dir: t.packed({ version: '1.0.0-bootstrap.1' }).dir };
+      await first.bootstrap(next);
+      assert.deepEqual(server.puts, ['@demo/b']);
+    }));
+
+  it('bootstrap never publishes a release version by hand', () =>
+    run({ version: '1.0.0' }, async ({ server, context }) => {
+      await assert.rejects(first.bootstrap(context), /not a bootstrap version/);
+      assert.deepEqual(server.puts, []);
+    }));
+
+  it('trust records each success, stops at a failure and resumes there', () => {
+    let failing = true;
+    return run({ fail: args => failing && args[0] === 'trust' && args[2] === '@demo/b' }, async ({ context, calls }) => {
+      await first.bootstrap(context);
+      calls.length = 0;
+      await assert.rejects(first.trust(context, []), /npm trust list @demo\/b[\s\S]*trusted b/);
+      failing = false;
+      calls.length = 0;
+      await first.trust(context, []);
+      assert.deepEqual(calls, [
+        'trust github @demo/b --file release.yml --repository example/suite --environment npm-publish --allow-publish',
+      ]);
+    });
+  });
+
+  it('trust refuses a package that is not on the registry', () =>
+    run({}, async ({ context, calls }) => {
+      await assert.rejects(first.trust(context, ['a']), /not on the registry/);
+      assert.deepEqual(calls, []);
+    }));
+
+  it('stage creates the placeholder once, shows it, and reject keeps the package', () =>
+    run({}, async ({ context, calls, output }) => {
+      await first.stage(context, 'a');
+      await first.stage(context, 'a');
+      assert.equal(calls.filter(c => c.startsWith('stage publish')).length, 1);
+      assert.match(output(), /0\.0\.0-stage[\s\S]*id-a/);
+      await first.reject(context, 'a');
+      assert.ok(calls.includes('stage reject id-a'));
+      await first.stage(context, 'a');
+      assert.equal(calls.filter(c => c.startsWith('stage publish')).length, 1);
+    }));
+
+  it('stage and reject say STOP when the registry shows something else', () =>
+    run({}, async ({ server, context }) => {
+      await first.stage(context, 'a');
+      server.store.get('@demo/a').versions['1.0.0'] = {};
+      await assert.rejects(first.stage(context, 'a'), /STOP/);
+      server.store.delete('@demo/a');
+      await assert.rejects(first.reject(context, 'a'), /STOP/);
+    }));
+
+  it('retire waits for the real version of every package, then deprecates every bootstrap version once', () => {
+    let failing = false;
+    return run({ fail: args => failing && args[0] === 'deprecate' && args[1].startsWith('@demo/b@') }, async ({ server, context, calls }) => {
+      await first.bootstrap(context);
+      calls.length = 0;
+      await assert.rejects(first.retire(context), /real version first/);
+      assert.deepEqual(calls, []);
+      for (const name of ['@demo/a', '@demo/b']) {
+        const document = server.store.get(name);
+        document.versions['1.0.0'] = {};
+        document.versions['1.0.0-bootstrap.1'] = {};
+        document['dist-tags'].latest = '1.0.0';
+      }
+      failing = true;
+      await assert.rejects(first.retire(context), /run the same command again/);
+      failing = false;
+      calls.length = 0;
+      await first.retire(context);
+      assert.deepEqual(
+        calls.map(c => c.split(' Bootstrap')[0]),
+        ['deprecate @demo/b@1.0.0-bootstrap.0', 'deprecate @demo/b@1.0.0-bootstrap.1', 'dist-tag rm @demo/b bootstrap'],
+      );
+      calls.length = 0;
+      await first.retire(context);
+      assert.deepEqual(calls, []);
+    });
+  });
+});
+
+describe('the commands of the runbook', () => {
+  const file = path.join(ROOT, 'docs/RELEASING.md');
+  const blocks = fs.existsSync(file)
+    ? [...fs.readFileSync(file, 'utf8').matchAll(/^( *)```bash\n([\s\S]*?)^\1```$/gm)].map(([, indent, body]) =>
+        body.replace(new RegExp(`^${indent}`, 'gm'), ''),
+      )
+    : [];
+  const zsh = spawnSync('zsh', ['--version']).status === 0;
+
+  it('run as they are in bash and in zsh', () => {
+    for (const block of blocks) {
+      // An interactive zsh takes `#` as a word, and `<name>` is a redirection in both shells.
+      assert.doesNotMatch(block, /(^|\s)#/m, block);
+      assert.doesNotMatch(block, /<[a-z][a-z -]*>/i, block);
+      // zsh does not split an unquoted variable into words.
+      assert.doesNotMatch(block, /\bfor \w+ in [^;\n]*\$[A-Za-z{]/, block);
+      for (const shell of zsh ? ['bash', 'zsh'] : ['bash']) {
+        const run = spawnSync(shell, ['-n'], { input: block, encoding: 'utf8' });
+        assert.equal(run.status, 0, `${shell}: ${run.stderr}\n${block}`);
+      }
+    }
+  });
+
+  it('only name commands of the first publication tool that exist', () => {
+    for (const block of blocks) {
+      for (const [, command] of block.matchAll(/first\.cjs (\S+)/g)) assert.ok(first.COMMANDS.includes(command), command);
+    }
+  });
 });
 
 describe('this repository', () => {
