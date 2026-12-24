@@ -120,6 +120,38 @@ describe('pack check', () => {
     assert.match(declaring(['migrations'], { 'migrations-old/1.js': 'x' }), /unexpected file/);
   });
 
+  it('accepts in a declared directory only what a backend ships', () => {
+    const fine = ['migrations/001.js', 'migrations/a.cjs', 'migrations/b.mjs', 'migrations/c.sql', 'migrations/d.d.ts', 'migrations/e.json', 'migrations/f.yaml', 'migrations/README.md', 'migrations/20260101_add_credentials.js'];
+    for (const file of fine) assert.equal(declaring(['dist', 'migrations'], { [file]: 'x' }), '', file);
+  });
+
+  for (const [title, file, content = 'x'] of [
+    ['a dotfile', 'migrations/.env'],
+    ['a dot directory', 'migrations/.aws/config.json'],
+    ['a key file', 'migrations/key.pem'],
+    ['another key file', 'migrations/store.p12'],
+    ['an env file', 'migrations/prod.env'],
+    ['a source', 'migrations/1.ts'],
+    ['a tsx source', 'migrations/1.tsx'],
+    ['a module source', 'migrations/1.mts'],
+    ['a test directory', 'migrations/test/1.js'],
+    ['a tests directory', 'migrations/sql/tests/1.sql'],
+    ['an unknown kind', 'migrations/dump.bak'],
+    ['credentials data', 'migrations/credentials.json'],
+    ['a service account file', 'migrations/service-account.yaml'],
+    ['a secrets file', 'migrations/secrets.yml'],
+    ['a private key under a harmless name', 'migrations/a.sql', '-----BEGIN RSA PRIVATE KEY-----\n'],
+    ['a key inside JSON', 'migrations/conf.json', '{"private_key": "x"}'],
+  ]) {
+    it(`rejects in a declared directory ${title}`, () =>
+      assert.ok(declaring(['dist', 'migrations'], { [file]: content }).includes(file), file));
+  }
+
+  it('applies the same rules to a single declared file', () => {
+    assert.match(declaring(['.env'], { '.env': 'x' }), /\.env/);
+    assert.match(declaring(['key.pem'], { 'key.pem': 'x' }), /key\.pem/);
+  });
+
   it('rejects a tarball changed after it was packed', () => {
     const root = t.repository();
     const { dir, manifest } = t.packed();

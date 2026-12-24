@@ -63,6 +63,21 @@ const declaredByFiles = (manifest, file) =>
     .filter(entry => entry && !/[!*?{}[\]]/.test(entry) && !['dist', 'src'].includes(entry.split('/')[0]))
     .some(entry => file === entry || file.startsWith(`${entry}/`));
 
+// What a declared file may be: an allow-list, then the names and contents that are never published.
+const DECLARED_KINDS = /(\.(c?js|mjs|sql|json|ya?ml|md|map|css|svg|png)|\.d\.ts)$/;
+const SECRET_DATA = /(secret|credential|service[-_]?account|private[-_]?key|\.env)[^/]*\.(json|ya?ml|md)$/i;
+const SECRET_CONTENT = /-----BEGIN [A-Z ]*PRIVATE KEY|"private_key"\s*:/;
+
+/** Why a file that `files` declares must not be published, or undefined. */
+function unfit(file, content) {
+  const parts = file.split('/');
+  if (parts.some(part => part.startsWith('.'))) return 'dotfile';
+  if (parts.slice(0, -1).some(part => /^tests?$/i.test(part))) return 'test or fixture file';
+  if (!DECLARED_KINDS.test(file)) return 'unexpected file (only code, declarations and data)';
+  if (SECRET_DATA.test(file) || SECRET_CONTENT.test(content.toString('utf8'))) return 'secret or key file';
+  return undefined;
+}
+
 const DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];
 
 /** Every reason this tarball must not be published; an empty list when it is fine. */
@@ -74,14 +89,15 @@ function checkTarball(tarball, { name, version, siblings, repositoryUrl, buildRo
   if (!manifestRaw) return [`${name}: no package.json`];
   const manifest = JSON.parse(manifestRaw.toString('utf8'));
 
-  for (const file of entries.keys()) {
+  for (const [file, content] of entries) {
     // backstage-cli's prepack turns config.d.ts into the file `configSchema` names (config.schema.json).
     const schema = typeof manifest.configSchema === 'string' && (file === manifest.configSchema || file === 'config.d.ts');
-    const declared = schema || declaredByFiles(manifest, file);
     if (TEST_FILE.test(file)) bad(`test or fixture file ${file}`);
-    else if (!declared && (file.split('/').includes('..') || !ALLOWED.some(rule => rule.test(file)))) {
-      bad(`unexpected file ${file}`);
-    }
+    else if (schema || (!file.split('/').includes('..') && ALLOWED.some(rule => rule.test(file)))) continue;
+    else if (!file.split('/').includes('..') && declaredByFiles(manifest, file)) {
+      const why = unfit(file, content);
+      if (why) bad(`${why} ${file}`);
+    } else bad(`unexpected file ${file}`);
   }
   for (const required of ['README.md', 'LICENSE', 'NOTICE']) if (!entries.has(required)) bad(`${required} is missing`);
   if (typeof manifest.configSchema === 'string' && !entries.has(manifest.configSchema)) {
