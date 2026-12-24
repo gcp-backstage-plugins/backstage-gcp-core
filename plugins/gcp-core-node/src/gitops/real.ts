@@ -121,16 +121,27 @@ const refused = (err: unknown) => {
 /** What the change request reads as after an unconfirmed request. */
 type AutoMergeReading = 'merged' | 'not_set' | 'unclear';
 
+/** Auto-merge found set before anything was asked: it is left as it is. */
+const alreadySet: AutoMergeOutcome = { autoMerge: 'enabled', warnings: ['auto-merge was already set on the change request, not by this request'] };
+
 /**
- * The forge did not confirm: cancel (whatever it answers), then read the change request again. `not enabled` is said
- * only when it reads as not set; a request still being processed by the forge may set it after this read.
+ * The forge did not confirm: cancel, then read the change request again. `unanswered`: the request got no final answer
+ * (the forge may still be working on it), so only a confirmed cancellation allows to say `not enabled`.
  */
-async function settleAutoMerge(why: string, cancel: () => Promise<unknown>, read: () => Promise<AutoMergeReading>): Promise<AutoMergeOutcome> {
-  await cancel().catch(() => undefined);
+async function settleAutoMerge(
+  why: string,
+  unanswered: boolean,
+  cancel: () => Promise<boolean>,
+  read: () => Promise<AutoMergeReading>,
+): Promise<AutoMergeOutcome> {
+  const cancelled = await cancel().catch(() => false);
   const reading = await read().catch(() => 'unclear' as const);
   if (reading === 'merged') return { autoMerge: 'enabled', warnings: [`auto-merge: ${why}, and the change request is already merged`] };
-  if (reading === 'not_set') return notMerged(`${why}; cancelled and read back as not set, check the change request`);
-  return { autoMerge: 'unknown', warnings: [`auto-merge state unknown (${why}): check the change request`] };
+  if (reading === 'not_set' && (cancelled || !unanswered)) {
+    return notMerged(`${why}; ${cancelled ? 'cancelled and ' : ''}read back as not set, check the change request`);
+  }
+  const unconfirmed = cancelled ? '' : ', the cancellation was not confirmed';
+  return { autoMerge: 'unknown', warnings: [`auto-merge state unknown (${why}${unconfirmed}): check the change request`] };
 }
 
 /** The change request exists: whatever fails while asking for auto-merge leaves it open and never fails the call. */
@@ -211,34 +222,40 @@ export function createGitlabGitOpsProvider(
     if (!(major > 17 || (major === 17 && minor >= 11))) return notMerged('GitLab 17.11 or later is required');
     const url = `${project(repo)}/merge_requests/${encodeURIComponent(iid)}`;
     for (let attempt = 1; ; attempt++) {
-      const state = await req<{ head_pipeline?: object | null; detailed_merge_status?: string }>(url, 'merge_requests.get');
+      const state = await req<{ head_pipeline?: object | null; detailed_merge_status?: string; merge_when_pipeline_succeeds?: boolean }>(url, 'merge_requests.get');
+      if (state.merge_when_pipeline_succeeds === true) return alreadySet;
       const checking = ['unchecked', 'checking', 'preparing'].includes(state.detailed_merge_status ?? 'unchecked');
       if (state.head_pipeline && !checking) break;
       if (attempt === 6) return notMerged(state.head_pipeline ? 'GitLab is still checking the merge request' : 'no pipeline to wait for');
       await sleep(2000);
     }
     type Mr = { state?: string; merge_when_pipeline_succeeds?: boolean };
+    // `locked`: a merge in progress, which can still fail.
     const reading = (m: Mr): AutoMergeReading => {
-      if (m.state === 'merged' || m.state === 'locked') return 'merged';
+      if (m.state === 'merged') return 'merged';
       return (m.state === 'opened' || m.state === 'closed') && m.merge_when_pipeline_succeeds === false ? 'not_set' : 'unclear';
     };
     // The endpoint every supported version has (deprecated in 19.5, still served):
     // https://docs.gitlab.com/api/merge_requests/#cancel-merge-when-pipeline-succeeds-deprecated
-    const settle = (why: string) =>
+    // It answers 201 with `status: error` when there was nothing to cancel.
+    const settle = (why: string, unanswered = false) =>
       settleAutoMerge(
         why,
-        () => req(`${url}/cancel_merge_when_pipeline_succeeds`, 'merge_requests.cancel_auto_merge', { method: 'POST' }),
+        unanswered,
+        async () => (await req<{ status?: string }>(`${url}/cancel_merge_when_pipeline_succeeds`, 'merge_requests.cancel_auto_merge', { method: 'POST' }))?.status === 'success',
         async () => reading(await req<Mr>(url, 'merge_requests.get')),
       );
-    let answer: Mr;
+    let answer: Mr | null;
     try {
       // One attempt: a refusal leaves the decision to a person.
       answer = await req<Mr>(`${url}/merge`, 'merge_requests.merge', { method: 'PUT', body: { auto_merge: true, sha }, retry: false });
     } catch (err) {
       if (refused(err)) throw err;
-      return settle(safeErrorSummary(err).code);
+      return settle(safeErrorSummary(err).code, true);
     }
-    if (answer.merge_when_pipeline_succeeds === true || reading(answer) === 'merged') return { autoMerge: 'enabled' };
+    if (answer?.state === 'locked') return { autoMerge: 'unknown', warnings: ['auto-merge state unknown (a merge is in progress): check the change request'] };
+    if (answer?.merge_when_pipeline_succeeds === true || answer?.state === 'merged') return { autoMerge: 'enabled' };
+    if (!answer) return settle('GitLab did not say');
     return reading(answer) === 'not_set' ? notMerged('GitLab did not set it') : settle('GitLab did not say');
   };
 
@@ -380,6 +397,8 @@ export function createGithubGitOpsProvider(
    * already be merged, and when the repository does not allow auto-merge.
    */
   const githubAutoMerge = async (repo: string, base: string, number: number | undefined, pullRequestId: string, expectedHeadOid: string): Promise<AutoMergeOutcome> => {
+    const readPull = () => req<{ state?: string; merged?: boolean; auto_merge?: object | null }>(`${repoUrl(repo)}/pulls/${number}`, 'pulls.get');
+    if ((await readPull().catch(() => undefined))?.auto_merge) return alreadySet;
     const rules = await req<Array<{ type?: string; parameters?: { dismiss_stale_reviews_on_push?: boolean; required_approving_review_count?: number } }>>(
       `${repoUrl(repo)}/rules/branches/${branchName(base)}`,
       'rules.list',
@@ -393,22 +412,25 @@ export function createGithubGitOpsProvider(
       req<T>(graphqlUrl(api), `graphql.${operation}`, { method: 'POST', body: { query, variables: { input } } });
     // https://docs.github.com/en/graphql/reference/mutations#disablepullrequestautomerge, then
     // https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request (`merged`, `auto_merge`).
-    const settle = (why: string) =>
+    const settle = (why: string, unanswered = false) =>
       settleAutoMerge(
         why,
-        () =>
-          graphql(
+        unanswered,
+        async () => {
+          const done = await graphql<{ data?: { disablePullRequestAutoMerge?: { pullRequest?: object | null } | null }; errors?: unknown[] }>(
             'disable_auto_merge',
             'mutation($input: DisablePullRequestAutoMergeInput!) { disablePullRequestAutoMerge(input: $input) { pullRequest { number } } }',
             { pullRequestId },
-          ),
+          );
+          return !done?.errors?.length && !!done?.data?.disablePullRequestAutoMerge?.pullRequest;
+        },
         async () => {
-          const p = await req<{ state?: string; merged?: boolean; auto_merge?: object | null }>(`${repoUrl(repo)}/pulls/${number}`, 'pulls.get');
+          const p = await readPull();
           if (p.merged) return 'merged';
           return p.state && p.auto_merge === null ? 'not_set' : 'unclear';
         },
       );
-    let answer: { data?: { enablePullRequestAutoMerge?: { pullRequest?: { autoMergeRequest?: object | null } } | null }; errors?: unknown[] };
+    let answer: { data?: { enablePullRequestAutoMerge?: { pullRequest?: { autoMergeRequest?: object | null } } | null }; errors?: unknown[] } | null;
     try {
       answer = await graphql(
         'enable_auto_merge',
@@ -417,10 +439,10 @@ export function createGithubGitOpsProvider(
       );
     } catch (err) {
       if (refused(err)) throw err;
-      return settle(safeErrorSummary(err).code);
+      return settle(safeErrorSummary(err).code, true);
     }
     // A GraphQL error comes with HTTP 200, a server-side timeout among them.
-    if (answer.errors?.length || !answer.data?.enablePullRequestAutoMerge?.pullRequest?.autoMergeRequest) return settle('not confirmed by GitHub');
+    if (answer?.errors?.length || !answer?.data?.enablePullRequestAutoMerge?.pullRequest?.autoMergeRequest) return settle('not confirmed by GitHub');
     return { autoMerge: 'enabled' };
   };
 

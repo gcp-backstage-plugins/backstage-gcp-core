@@ -137,9 +137,11 @@ for group reads.
     plugin may ask the forge to merge its change request (`autoMerge: true` with `environment`, matched exactly).
     **A change may then merge without any human review**: the forge applies its own rules and nothing more. The result
     says `enabled`, `unsupported_or_blocked` (the change request stays open, with a warning that says why), `unknown`
-    (the forge did not confirm and the state could not be settled: **check the change request**) or `not_allowed` (the
-    switch; the forge is not asked). When the forge does not confirm (no answer, server error), gcp-core cancels the
-    auto-merge and reads the change request again; a request the forge is still processing may set it after that read.
+    (a merge is in progress, or the forge did not confirm and the state could not be settled: **check the change
+    request**) or `not_allowed` (the switch; the forge is not
+    asked). When the forge does not confirm (no answer, server error), gcp-core cancels the auto-merge and reads the change request again: after a time-out or a server error, the outcome is `unknown` unless the
+    cancellation is confirmed. Auto-merge that somebody else already set is left as it is and reported `enabled`, with a
+    warning.
     A provider you override must honour the field itself; one that ignores it is reported as `unsupported_or_blocked`.
     In shadow mode nothing is written.
     - **`environment` is what the plugin declares**: gcp-core cannot compare it with the files the change touches. Allow
