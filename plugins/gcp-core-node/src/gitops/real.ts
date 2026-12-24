@@ -1,4 +1,4 @@
-import { GcpCoreError, safeErrorSummary, GitOpsChangeRequestRef, PipelineState, PipelineStatus } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import { GcpCoreError, safeErrorSummary, GitOpsChangeRequestRef, PipelineState, PipelineStatus, GitOpsChangeResult } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createHeaderAuth } from '../auth/headerAuth';
 import { createGcpHttpClient, GcpHttpClient } from '../auth/http';
 import { githubHeaders, githubRepo, gitlabHeaders, HttpSeams, ReferenceOptions } from '../itsm/real';
@@ -104,6 +104,50 @@ function gitlabState(status?: string): PipelineState {
   }
 }
 
+type AutoMergeOutcome = Pick<GitOpsChangeResult, 'autoMerge' | 'warnings'>;
+
+/** `reason` is a fixed text or an error code, never a provider's message. */
+const notMerged = (reason: string): AutoMergeOutcome => ({ autoMerge: 'unsupported_or_blocked', warnings: [`auto-merge not enabled (${reason})`] });
+
+/**
+ * A 4xx answer is a refusal: nothing was set. Anything else (no answer, 5xx, a timeout told as 408, 429, an unreadable
+ * body) may hide a request the forge accepted.
+ */
+const refused = (err: unknown) => {
+  const status = (err as GcpCoreError)?.details?.status;
+  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429;
+};
+
+/** What the change request reads as after an unconfirmed request. */
+type AutoMergeReading = 'merged' | 'not_set' | 'unclear';
+
+/**
+ * The forge did not confirm: cancel (whatever it answers), then read the change request again. `not enabled` is said
+ * only when it reads as not set; a request still being processed by the forge may set it after this read.
+ */
+async function settleAutoMerge(why: string, cancel: () => Promise<unknown>, read: () => Promise<AutoMergeReading>): Promise<AutoMergeOutcome> {
+  await cancel().catch(() => undefined);
+  const reading = await read().catch(() => 'unclear' as const);
+  if (reading === 'merged') return { autoMerge: 'enabled', warnings: [`auto-merge: ${why}, and the change request is already merged`] };
+  if (reading === 'not_set') return notMerged(`${why}; cancelled and read back as not set, check the change request`);
+  return { autoMerge: 'unknown', warnings: [`auto-merge state unknown (${why}): check the change request`] };
+}
+
+/** The change request exists: whatever fails while asking for auto-merge leaves it open and never fails the call. */
+async function askAutoMerge(ask: () => Promise<AutoMergeOutcome>): Promise<AutoMergeOutcome> {
+  try {
+    return await ask();
+  } catch (err) {
+    return notMerged(safeErrorSummary(err).code);
+  }
+}
+
+/**
+ * GraphQL endpoint of a REST base URL: `/graphql` on github.com and data-residency hosts, `/api/graphql` beside the
+ * `/api/v3` of GitHub Enterprise Server (https://docs.github.com/en/enterprise-server/graphql/guides/forming-calls-with-graphql).
+ */
+const graphqlUrl = (api: string) => (api.endsWith('/api/v3') ? `${api.slice(0, -'/v3'.length)}/graphql` : `${api}/graphql`);
+
 /**
  * GitLab provider (REST API v4, token in `PRIVATE-TOKEN`): repository files
  * (https://docs.gitlab.com/api/repository_files/), one commit with every action that also creates the branch from
@@ -150,6 +194,54 @@ export function createGitlabGitOpsProvider(
       'merge_requests.get',
     );
 
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
+
+  /**
+   * `PUT …/merge_requests/:iid/merge` with `auto_merge` and `sha`
+   * (https://docs.gitlab.com/api/merge_requests/#merge-a-merge-request): GitLab applies its merge checks, cancels the
+   * request when a new commit reaches the branch (https://docs.gitlab.com/user/project/merge_requests/auto_merge/) and
+   * refuses a `sha` that is no longer the head. With nothing to wait for, it merges at once; so it is asked only once
+   * the merge request has a pipeline and GitLab has finished checking it, or a pipeline created a moment later would
+   * not be waited for. `auto_merge` replaces `merge_when_pipeline_succeeds` since GitLab 17.11
+   * (https://docs.gitlab.com/api/version/): an older instance would ignore it and merge at once, so it is not asked.
+   */
+  const gitlabAutoMerge = async (repo: string, iid: string, sha: string): Promise<AutoMergeOutcome> => {
+    const { version } = await req<{ version?: string }>(`${api}/version`, 'version.get');
+    const [major, minor] = (version ?? '').split('.').map(Number);
+    if (!(major > 17 || (major === 17 && minor >= 11))) return notMerged('GitLab 17.11 or later is required');
+    const url = `${project(repo)}/merge_requests/${encodeURIComponent(iid)}`;
+    for (let attempt = 1; ; attempt++) {
+      const state = await req<{ head_pipeline?: object | null; detailed_merge_status?: string }>(url, 'merge_requests.get');
+      const checking = ['unchecked', 'checking', 'preparing'].includes(state.detailed_merge_status ?? 'unchecked');
+      if (state.head_pipeline && !checking) break;
+      if (attempt === 6) return notMerged(state.head_pipeline ? 'GitLab is still checking the merge request' : 'no pipeline to wait for');
+      await sleep(2000);
+    }
+    type Mr = { state?: string; merge_when_pipeline_succeeds?: boolean };
+    const reading = (m: Mr): AutoMergeReading => {
+      if (m.state === 'merged' || m.state === 'locked') return 'merged';
+      return (m.state === 'opened' || m.state === 'closed') && m.merge_when_pipeline_succeeds === false ? 'not_set' : 'unclear';
+    };
+    // The endpoint every supported version has (deprecated in 19.5, still served):
+    // https://docs.gitlab.com/api/merge_requests/#cancel-merge-when-pipeline-succeeds-deprecated
+    const settle = (why: string) =>
+      settleAutoMerge(
+        why,
+        () => req(`${url}/cancel_merge_when_pipeline_succeeds`, 'merge_requests.cancel_auto_merge', { method: 'POST' }),
+        async () => reading(await req<Mr>(url, 'merge_requests.get')),
+      );
+    let answer: Mr;
+    try {
+      // One attempt: a refusal leaves the decision to a person.
+      answer = await req<Mr>(`${url}/merge`, 'merge_requests.merge', { method: 'PUT', body: { auto_merge: true, sha }, retry: false });
+    } catch (err) {
+      if (refused(err)) throw err;
+      return settle(safeErrorSummary(err).code);
+    }
+    if (answer.merge_when_pipeline_succeeds === true || reading(answer) === 'merged') return { autoMerge: 'enabled' };
+    return reading(answer) === 'not_set' ? notMerged('GitLab did not set it') : settle('GitLab did not say');
+  };
+
   return {
     id: 'gitlab',
     readFileVersion,
@@ -161,11 +253,11 @@ export function createGitlabGitOpsProvider(
       const base = input.baseBranch ?? (await defaultBranch(input.repository));
       const files = await planMutations(input.mutations, p => readFileVersion(input.repository, p, base).then(v => v?.content));
       if (files.length === 0) return { status: 'no_change', files };
-      if (options.shadowMode) return { status: 'shadow_skip', files };
+      if (options.shadowMode !== false) return { status: 'shadow_skip', files };
       const branch = branchName(input.branch);
       const existing = await orUndefined(req(`${project(input.repository)}/repository/branches/${encodeURIComponent(branch)}`, 'branches.get'));
       if (existing) throw new GcpCoreError('CONFLICT', `Branch ${branch} already exists in ${input.repository}`);
-      await req(`${project(input.repository)}/repository/commits`, 'commits.create', {
+      const commit = await req<{ id?: string }>(`${project(input.repository)}/repository/commits`, 'commits.create', {
         method: 'POST',
         body: {
           branch,
@@ -191,9 +283,13 @@ export function createGitlabGitOpsProvider(
         },
         }),
       );
+      const merge = input.autoMerge === true
+        ? await askAutoMerge(async () => (commit.id ? gitlabAutoMerge(input.repository, String(created.iid), commit.id) : notMerged('commit SHA unknown')))
+        : {};
       return {
         status: 'opened',
         files,
+        ...merge,
         changeRequest: { repository: input.repository, id: String(created.iid), url: safeLink(created.web_url, options.baseUrl) ?? '', branch },
       };
     },
@@ -274,6 +370,60 @@ export function createGithubGitOpsProvider(
       'pulls.get',
     );
 
+  /**
+   * GraphQL `enablePullRequestAutoMerge` with `expectedHeadOid`
+   * (https://docs.github.com/en/graphql/reference/mutations#enablepullrequestautomerge). The head is checked only when
+   * it is enabled, and a later push by a writer keeps it enabled
+   * (https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request),
+   * so it is enabled only when a ruleset of the base branch requires an approval and dismisses it on push
+   * (https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch). GitHub refuses it when the pull request can
+   * already be merged, and when the repository does not allow auto-merge.
+   */
+  const githubAutoMerge = async (repo: string, base: string, number: number | undefined, pullRequestId: string, expectedHeadOid: string): Promise<AutoMergeOutcome> => {
+    const rules = await req<Array<{ type?: string; parameters?: { dismiss_stale_reviews_on_push?: boolean; required_approving_review_count?: number } }>>(
+      `${repoUrl(repo)}/rules/branches/${branchName(base)}`,
+      'rules.list',
+      { query: { per_page: 100 } },
+    );
+    const held = rules.some(
+      r => r.type === 'pull_request' && r.parameters?.dismiss_stale_reviews_on_push === true && (r.parameters.required_approving_review_count ?? 0) >= 1,
+    );
+    if (!held) return notMerged('no rule of the base branch requires an approval and dismisses it on push');
+    const graphql = <T>(operation: string, query: string, input: object) =>
+      req<T>(graphqlUrl(api), `graphql.${operation}`, { method: 'POST', body: { query, variables: { input } } });
+    // https://docs.github.com/en/graphql/reference/mutations#disablepullrequestautomerge, then
+    // https://docs.github.com/en/rest/pulls/pulls#get-a-pull-request (`merged`, `auto_merge`).
+    const settle = (why: string) =>
+      settleAutoMerge(
+        why,
+        () =>
+          graphql(
+            'disable_auto_merge',
+            'mutation($input: DisablePullRequestAutoMergeInput!) { disablePullRequestAutoMerge(input: $input) { pullRequest { number } } }',
+            { pullRequestId },
+          ),
+        async () => {
+          const p = await req<{ state?: string; merged?: boolean; auto_merge?: object | null }>(`${repoUrl(repo)}/pulls/${number}`, 'pulls.get');
+          if (p.merged) return 'merged';
+          return p.state && p.auto_merge === null ? 'not_set' : 'unclear';
+        },
+      );
+    let answer: { data?: { enablePullRequestAutoMerge?: { pullRequest?: { autoMergeRequest?: object | null } } | null }; errors?: unknown[] };
+    try {
+      answer = await graphql(
+        'enable_auto_merge',
+        'mutation($input: EnablePullRequestAutoMergeInput!) { enablePullRequestAutoMerge(input: $input) { pullRequest { autoMergeRequest { enabledAt } } } }',
+        { pullRequestId, expectedHeadOid },
+      );
+    } catch (err) {
+      if (refused(err)) throw err;
+      return settle(safeErrorSummary(err).code);
+    }
+    // A GraphQL error comes with HTTP 200, a server-side timeout among them.
+    if (answer.errors?.length || !answer.data?.enablePullRequestAutoMerge?.pullRequest?.autoMergeRequest) return settle('not confirmed by GitHub');
+    return { autoMerge: 'enabled' };
+  };
+
   return {
     id: 'github',
     readFile,
@@ -292,7 +442,7 @@ export function createGithubGitOpsProvider(
       const base = input.baseBranch ?? (await defaultBranch(input.repository));
       const files = await planMutations(input.mutations, p => readFile(input.repository, p, base));
       if (files.length === 0) return { status: 'no_change', files };
-      if (options.shadowMode) return { status: 'shadow_skip', files };
+      if (options.shadowMode !== false) return { status: 'shadow_skip', files };
       const branch = branchName(input.branch);
       const existing = await orUndefined(req(`${repo}/git/ref/heads/${branch}`, 'git.refs.get'));
       if (existing) throw new GcpCoreError('CONFLICT', `Branch ${branch} already exists in ${input.repository}`);
@@ -319,7 +469,7 @@ export function createGithubGitOpsProvider(
         // https://docs.github.com/en/rest/git/refs#delete-a-reference
         () => req(`${repo}/git/refs/heads/${branch}`, 'git.refs.delete', { method: 'DELETE', responseType: 'none' }),
         () =>
-          req<{ number?: number; html_url?: string }>(`${repo}/pulls`, 'pulls.create', {
+          req<{ number?: number; node_id?: string; html_url?: string }>(`${repo}/pulls`, 'pulls.create', {
             method: 'POST',
             body: { title: titleOf(input, keep), head: branch, base, body: describe(input, keep, prefixes) },
           }),
@@ -333,9 +483,18 @@ export function createGithubGitOpsProvider(
           warnings.push(`labels not applied (${safeErrorSummary(err).code})`);
         }
       }
+      let autoMerge: GitOpsChangeResult['autoMerge'];
+      if (input.autoMerge === true) {
+        const merge = await askAutoMerge(async () =>
+          pr.node_id && commit.sha ? githubAutoMerge(input.repository, base, pr.number, pr.node_id, commit.sha) : notMerged('pull request identity unknown'),
+        );
+        autoMerge = merge.autoMerge;
+        warnings.push(...(merge.warnings ?? []));
+      }
       return {
         status: 'opened',
         files,
+        ...(autoMerge ? { autoMerge } : {}),
         ...(warnings.length ? { warnings } : {}),
         changeRequest: { repository: input.repository, id: String(pr.number), url: safeLink(pr.html_url) ?? '', branch },
       };

@@ -70,6 +70,7 @@ gcp-core-node     backend library:
                                       | composite | simulated), cached (TTL), scope guard
                       .itsm           GcpItsmHook (jira-dc | jira-cloud | gitlab-issue | github-issue | webhook | log)
                       .gitops         GcpGitOpsProvider (gitlab | github), branch + commit + MR/PR + pipeline status
+                                      + optional auto-merge, off unless the operator allows the environment
                     clients:   CloudIdentityGroupsClient, ServiceUsageClient, CloudAssetClient, BigQueryReader
                                (each with a deterministic simulated twin)
                     directory: DirectoryProvider contract + catalog | http (bearer, header, oauth2-client-credentials

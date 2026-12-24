@@ -333,7 +333,10 @@ export function createGcpCoreService(options: CreateGcpCoreServiceOptions): GcpC
     if (provider === 'github') return createGithubGitOpsProvider({ ...base, apiBaseUrl: optionalUrl('gcpCore.gitops.baseUrl') });
     return notYet(`gitops provider "${provider}"`);
   };
-  const gitops = shadowGitOpsProvider(o.gitops ?? gitopsFor(settings.gitopsProvider), shadowCtx);
+  const gitops = shadowGitOpsProvider(o.gitops ?? gitopsFor(settings.gitopsProvider), {
+    ...shadowCtx,
+    autoMergeEnvironments: settings.gitopsAutoMergeEnvironments,
+  });
 
   const directoryFor = (mode: string): DirectoryProvider => {
     if (mode === 'simulated') return createSimulatedDirectoryProvider();

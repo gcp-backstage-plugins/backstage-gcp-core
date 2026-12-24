@@ -1,7 +1,7 @@
 import type { LoggerService } from '@backstage/backend-plugin-api';
-import { GcpCoreError, safeErrorSummary } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import { GcpCoreError, GitOpsChangeResult, safeErrorSummary } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { CloudIdentityGroupsClient, ServiceUsageClient } from '../clients';
-import type { GcpGitOpsProvider } from '../gitops';
+import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from '../gitops';
 import { planMutations } from '../gitops/mutations';
 import type { AuditLog } from '../helpers/audit';
 import { insideShadowWrite, isAuditAfterWriteError, shadowWrite } from '../helpers/shadowWrite';
@@ -13,6 +13,8 @@ export interface ShadowContext {
   shadowMode: boolean;
   logger: LoggerService;
   audit?: AuditLog;
+  /** Environments where the operator allows GitOps auto-merge; absent or empty: nowhere. */
+  autoMergeEnvironments?: readonly string[];
 }
 
 /**
@@ -108,31 +110,67 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
     getChangeRequestState: ref => provider.getChangeRequestState(ref),
     getPipelineStatus: ref => provider.getPipelineStatus(ref),
     async openChangeRequest(input) {
-      if (!ctx.shadowMode) {
-        const r = await shadowWrite({
-          ...ctx,
-          action: 'gcpcore.gitops.change_request.open',
-          target: input.repository,
-          actor: input.actorEmail,
-          details: { provider: provider.id, branch: input.branch },
-          write: () => provider.openChangeRequest(input),
-          outcomeOf: res => ({ outcome: res.status === 'opened' ? 'executed' : res.status }),
-        });
-        return r.executed ? r.result : { status: 'shadow_skip', files: [] };
-      }
-      const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p, input.baseBranch));
-      if (files.length === 0) return { status: 'no_change', files };
-      await shadowWrite({
-        ...ctx,
+      const asked = input.autoMerge === true;
+      const environments = Array.isArray(ctx.autoMergeEnvironments) ? ctx.autoMergeEnvironments : [];
+      const allowed = asked && input.environment !== undefined && environments.includes(input.environment);
+      // The operator's switch, not the caller or the provider, decides whether the forge may be asked.
+      const forwarded = input.autoMerge === undefined ? input : { ...input, autoMerge: allowed };
+      const refused = asked && !allowed ? { autoMerge: 'not_allowed' as const } : {};
+      const requested = asked ? { autoMerge: allowed ? 'requested' : 'not_allowed', environment: input.environment } : {};
+      const event = {
         action: 'gcpcore.gitops.change_request.open',
         target: input.repository,
         actor: input.actorEmail,
-        details: { provider: provider.id, branch: input.branch, files: files.map(f => f.path) },
-        write: async () => undefined,
-      });
-      return { status: 'shadow_skip', files };
+        details: { provider: provider.id, branch: input.branch, ...requested },
+      };
+      if (ctx.shadowMode === false) {
+        const r = await shadowWrite({
+          ...ctx,
+          ...event,
+          write: () => provider.openChangeRequest(forwarded),
+          outcomeOf: res => ({ outcome: res.status === 'opened' ? 'executed' : res.status }),
+        });
+        if (!r.executed) return { status: 'shadow_skip', files: [], ...refused };
+        if (!allowed) return { ...r.result, ...refused };
+        if (r.result.status !== 'opened') return r.result;
+        return auditAutoMerge(provider.id, input, r.result, ctx);
+      }
+      const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p, input.baseBranch));
+      if (files.length === 0) return { status: 'no_change', files, ...refused };
+      await shadowWrite({ ...ctx, ...event, details: { ...event.details, files: files.map(f => f.path) }, write: async () => undefined });
+      return { status: 'shadow_skip', files, ...refused };
     },
   };
+}
+
+/** The audit row of a live auto-merge request, apart from the one of the change request it belongs to. */
+async function auditAutoMerge(
+  providerId: string,
+  input: GitOpsChangeRequestInput,
+  result: GitOpsChangeResult,
+  ctx: ShadowContext,
+): Promise<GitOpsChangeResult> {
+  // A provider that does not know the field (an older override) asked nothing.
+  const autoMerge = result.autoMerge ?? 'unsupported_or_blocked';
+  try {
+    await ctx.audit?.append({
+      action: 'gcpcore.gitops.change_request.auto_merge',
+      target: input.repository,
+      actor: input.actorEmail,
+      dryRun: false,
+      details: {
+        provider: providerId,
+        branch: input.branch,
+        environment: input.environment,
+        changeRequest: result.changeRequest?.id,
+        outcome: autoMerge === 'enabled' ? 'executed' : autoMerge,
+      },
+    });
+    return { ...result, autoMerge };
+  } catch (err) {
+    ctx.logger.error('Auto-merge asked but its audit row could not be stored', { target: input.repository, error: safeErrorSummary(err).code });
+    return { ...result, autoMerge, warnings: [...(result.warnings ?? []), AUDIT_WARNING] };
+  }
 }
 
 /** The clients of `GcpCoreService.clients` that expose a write. `cloudAsset` and `bigQuery` are read-only by contract. */
@@ -190,7 +228,7 @@ export function shadowClient<K extends keyof ShadowableClients>(name: K, client:
     wrapped.set(method, async (...args: unknown[]) => {
       if (insideShadowWrite()) {
         // Mixed settings fail closed: the core's shadow mode is never overridden by a caller's own switch.
-        if (ctx.shadowMode) {
+        if (ctx.shadowMode !== false) {
           ctx.logger.warn('gcp-core: a caller\'s shadowWrite() executes a client write while gcpCore.shadowMode is on; the write is refused', {
             action: spec.action,
           });
