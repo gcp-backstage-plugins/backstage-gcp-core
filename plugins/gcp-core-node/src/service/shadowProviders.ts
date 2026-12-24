@@ -111,9 +111,10 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
     getPipelineStatus: ref => provider.getPipelineStatus(ref),
     async openChangeRequest(input) {
       const asked = input.autoMerge === true;
-      const allowed = asked && input.environment !== undefined && (ctx.autoMergeEnvironments ?? []).includes(input.environment);
+      const environments = Array.isArray(ctx.autoMergeEnvironments) ? ctx.autoMergeEnvironments : [];
+      const allowed = asked && input.environment !== undefined && environments.includes(input.environment);
       // The operator's switch, not the caller or the provider, decides whether the forge may be asked.
-      const forwarded = asked && !allowed ? { ...input, autoMerge: false } : input;
+      const forwarded = input.autoMerge === undefined ? input : { ...input, autoMerge: allowed };
       const refused = asked && !allowed ? { autoMerge: 'not_allowed' as const } : {};
       const requested = asked ? { autoMerge: allowed ? 'requested' : 'not_allowed', environment: input.environment } : {};
       const event = {
@@ -122,7 +123,7 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
         actor: input.actorEmail,
         details: { provider: provider.id, branch: input.branch, ...requested },
       };
-      if (!ctx.shadowMode) {
+      if (ctx.shadowMode === false) {
         const r = await shadowWrite({
           ...ctx,
           ...event,
@@ -227,7 +228,7 @@ export function shadowClient<K extends keyof ShadowableClients>(name: K, client:
     wrapped.set(method, async (...args: unknown[]) => {
       if (insideShadowWrite()) {
         // Mixed settings fail closed: the core's shadow mode is never overridden by a caller's own switch.
-        if (ctx.shadowMode) {
+        if (ctx.shadowMode !== false) {
           ctx.logger.warn('gcp-core: a caller\'s shadowWrite() executes a client write while gcpCore.shadowMode is on; the write is refused', {
             action: spec.action,
           });

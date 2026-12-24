@@ -46,7 +46,7 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
     async openChangeRequest(input) {
       const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p));
       if (files.length === 0) return { status: 'no_change', files };
-      if (options.shadowMode) return { status: 'shadow_skip', files };
+      if ((options.shadowMode ?? false) !== false) return { status: 'shadow_skip', files };
       const branchKey = `${input.repository}#${input.branch}`;
       if (branches.has(branchKey)) throw new Error(`Branch ${input.branch} already exists in ${input.repository}`);
       branches.add(branchKey);
@@ -56,7 +56,7 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       return {
         status: 'opened',
         files,
-        ...(input.autoMerge ? { autoMerge: 'enabled' as const } : {}),
+        ...(input.autoMerge === true ? { autoMerge: 'enabled' as const } : {}),
         changeRequest: {
           repository: input.repository,
           id,

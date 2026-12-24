@@ -37,8 +37,9 @@ const sleep = async () => undefined;
 
 describe('GitLab auto-merge', () => {
   const P = '/api/v4/projects/grp%2Fiac';
-  const ready = { head_pipeline: { status: 'running' }, detailed_merge_status: 'ci_still_running' };
-  function gitlab(o: { version?: string; mr?: unknown[]; merge?: Answer } = {}) {
+  const ready = { state: 'opened', merge_when_pipeline_succeeds: false, head_pipeline: { status: 'running' }, detailed_merge_status: 'ci_still_running' };
+  const lost = { throws: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) };
+  function gitlab(o: { version?: string; mr?: unknown[]; merge?: Answer; cancel?: Answer; shadowMode?: unknown } = {}) {
     const states = [...(o.mr ?? [ready])];
     const h = host((method, url) => {
       if (method === 'GET' && url.pathname === P) return { json: { default_branch: 'main' } };
@@ -47,9 +48,11 @@ describe('GitLab auto-merge', () => {
       if (method === 'POST' && url.pathname === `${P}/merge_requests`) return { status: 201, json: { iid: 9, web_url: 'https://gitlab.example.com/m/9' } };
       if (method === 'GET' && url.pathname === `${P}/merge_requests/9`) return { json: states.length > 1 ? states.shift() : states[0] };
       if (method === 'PUT' && url.pathname === `${P}/merge_requests/9/merge`) return o.merge ?? { json: { state: 'opened', merge_when_pipeline_succeeds: true } };
+      if (method === 'POST' && url.pathname === `${P}/merge_requests/9/cancel_merge_when_pipeline_succeeds`) return o.cancel ?? { status: 201, json: { status: 'success' } };
       return undefined;
     });
-    const provider = createGitlabGitOpsProvider({ baseUrl: 'https://gitlab.example.com', token: 't', shadowMode: false, fetch: h.fetch, sleep });
+    const shadowMode = ('shadowMode' in o ? o.shadowMode : false) as boolean;
+    const provider = createGitlabGitOpsProvider({ baseUrl: 'https://gitlab.example.com', token: 't', shadowMode, fetch: h.fetch, sleep });
     return { ...h, provider, merges: () => h.seen.filter(s => s.method === 'PUT') };
   }
 
@@ -85,14 +88,78 @@ describe('GitLab auto-merge', () => {
     ['405', { status: 405 }],
     ['409', { status: 409 }],
     ['422', { status: 422 }],
-    ['503', { status: 503 }],
-    ['timeout', { throws: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) }],
   ])('a refusal (%s) leaves the merge request open, says so, and is asked once', async (_name, merge) => {
     const g = gitlab({ merge });
     const r = await g.provider.openChangeRequest(input);
     expect(r).toMatchObject({ status: 'opened', autoMerge: 'unsupported_or_blocked', changeRequest: { id: '9' } });
     expect(g.merges()).toHaveLength(1);
     expect(g.seen.some(s => s.method === 'DELETE')).toBe(false);
+  });
+
+  it.each([
+    ['timeout', lost],
+    ['503', { status: 503 }],
+    ['408', { status: 408 }],
+  ])('a lost answer (%s): cancels, reads again, and says not enabled only when it reads "not set"', async (_name, merge) => {
+    const g = gitlab({ merge });
+    const r = await g.provider.openChangeRequest(input);
+    expect(r).toMatchObject({ status: 'opened', autoMerge: 'unsupported_or_blocked' });
+    expect(g.seen.slice(-3).map(s => `${s.method} ${s.url.pathname.split('/').pop()}`)).toEqual(['PUT merge', 'POST cancel_merge_when_pipeline_succeeds', 'GET 9']);
+  });
+
+  it.each([
+    ['merged meanwhile', { state: 'merged', merge_when_pipeline_succeeds: false }, 'enabled'],
+    ['still set', { state: 'opened', merge_when_pipeline_succeeds: true }, 'unknown'],
+    ['being merged', { state: 'locked', merge_when_pipeline_succeeds: false }, 'enabled'],
+    ['an answer that does not say', { state: 'opened' }, 'unknown'],
+  ])('a lost answer, read back %s', async (_name, after, outcome) => {
+    const g = gitlab({ mr: [ready, after], merge: lost });
+    const r = await g.provider.openChangeRequest(input);
+    expect(r.autoMerge).toBe(outcome);
+    expect(r.warnings?.join()).toMatch(/auto-merge/);
+  });
+
+  it('a lost answer and an unreadable merge request: unknown', async () => {
+    let reads = 0;
+    const g = gitlab({ merge: lost, cancel: lost });
+    const get = g.seen;
+    const provider = createGitlabGitOpsProvider({
+      baseUrl: 'https://gitlab.example.com',
+      token: 't',
+      shadowMode: false,
+      sleep,
+      fetch: host((method, url) => {
+        get.push({ method, url, body: undefined });
+        if (url.pathname === P) return { json: { default_branch: 'main' } };
+        if (url.pathname === '/api/v4/version') return { json: { version: '17.11.0' } };
+        if (url.pathname === `${P}/repository/commits`) return { json: { id: 'abc123' } };
+        if (url.pathname === `${P}/merge_requests`) return { json: { iid: 9 } };
+        if (method === 'GET' && url.pathname === `${P}/merge_requests/9`) return reads++ ? lost : { json: ready };
+        return method === 'PUT' || url.pathname.endsWith('cancel_merge_when_pipeline_succeeds') ? lost : undefined;
+      }).fetch,
+    });
+    expect((await provider.openChangeRequest(input)).autoMerge).toBe('unknown');
+  });
+
+  it.each([
+    ['opened and not set', { state: 'opened', merge_when_pipeline_succeeds: false }, 'unsupported_or_blocked'],
+    ['merged at once', { state: 'merged', merge_when_pipeline_succeeds: false }, 'enabled'],
+  ])('reads the answer of the merge call: %s', async (_name, json, outcome) => {
+    const g = gitlab({ merge: { json } });
+    expect((await g.provider.openChangeRequest(input)).autoMerge).toBe(outcome);
+  });
+
+  it.each(['true', 1, {}])('asks only for the boolean true, not %p', async autoMerge => {
+    const g = gitlab();
+    const r = await g.provider.openChangeRequest({ ...input, autoMerge: autoMerge as unknown as boolean });
+    expect(r.autoMerge).toBeUndefined();
+    expect(g.merges()).toEqual([]);
+  });
+
+  it.each([undefined, null, 0, ''])('writes only when shadowMode is false, not %p', async shadowMode => {
+    const g = gitlab({ shadowMode });
+    expect((await g.provider.openChangeRequest(input)).status).toBe('shadow_skip');
+    expect(g.seen.filter(s => s.method !== 'GET')).toEqual([]);
   });
 
   it('asks nothing when the input does not ask', async () => {
@@ -106,9 +173,10 @@ describe('GitLab auto-merge', () => {
 
 describe('GitHub auto-merge', () => {
   const protective = [{ type: 'pull_request', parameters: { dismiss_stale_reviews_on_push: true, required_approving_review_count: 1 } }];
-  function github(o: { apiBaseUrl?: string; rules?: Answer; graphql?: Answer } = {}) {
+  function github(o: { apiBaseUrl?: string; rules?: Answer; graphql?: Answer; after?: Answer; shadowMode?: unknown } = {}) {
     const h = host((method, url) => {
       const path = url.pathname.replace(/^\/api\/v3/, '');
+      if (method === 'GET' && path === '/repos/grp/iac/pulls/4') return o.after ?? { json: { state: 'open', merged: false, auto_merge: null } };
       if (url.pathname.endsWith('/graphql')) {
         return o.graphql ?? { json: { data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { enabledAt: '2026-01-01T00:00:00Z' } } } } } };
       }
@@ -122,7 +190,7 @@ describe('GitHub auto-merge', () => {
       if (method === 'POST' && path === '/repos/grp/iac/pulls') return { json: { number: 4, node_id: 'PR_node', html_url: 'https://git.example.com/grp/iac/pull/4' } };
       return undefined;
     });
-    const provider = createGithubGitOpsProvider({ apiBaseUrl: o.apiBaseUrl, token: 't', shadowMode: false, fetch: h.fetch, sleep });
+    const provider = createGithubGitOpsProvider({ apiBaseUrl: o.apiBaseUrl, token: 't', shadowMode: ('shadowMode' in o ? o.shadowMode : false) as boolean, fetch: h.fetch, sleep });
     return { ...h, provider, mutations: () => h.seen.filter(s => s.url.pathname.endsWith('/graphql')) };
   }
 
@@ -160,13 +228,54 @@ describe('GitHub auto-merge', () => {
     ['no auto-merge request in the answer', { json: { data: { enablePullRequestAutoMerge: null } } }],
     ['HTTP 401', { status: 401 }],
     ['HTTP 502', { status: 502 }],
+    ['no answer', { throws: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) }],
   ])('%s leaves the pull request open and says so', async (_name, graphql) => {
     const g = github({ graphql });
     const r = await g.provider.openChangeRequest(input);
     expect(r).toMatchObject({ status: 'opened', autoMerge: 'unsupported_or_blocked', changeRequest: { id: '4' } });
     expect(r.warnings?.join()).not.toContain('clean status');
-    expect(g.mutations()).toHaveLength(1);
+    expect(g.mutations().filter(m => m.body.query.includes('enablePull'))).toHaveLength(1);
     expect(g.seen.some(s => s.method === 'DELETE')).toBe(false);
+  });
+
+  it.each([
+    ['no answer', { throws: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) }],
+    ['HTTP 502', { status: 502 }],
+    ['an answer without the request', { json: { data: { enablePullRequestAutoMerge: null } } }],
+  ])('not confirmed (%s): disables, then reads the pull request', async (_name, graphql) => {
+    const g = github({ graphql });
+    await g.provider.openChangeRequest(input);
+    expect(g.mutations().map(m => /(enable|disable)PullRequestAutoMerge/.exec(m.body.query)?.[1])).toEqual(['enable', 'disable']);
+    expect(g.mutations()[1].body.variables).toEqual({ input: { pullRequestId: 'PR_node' } });
+    expect(g.seen.at(-1)?.url.pathname).toBe('/repos/grp/iac/pulls/4');
+  });
+
+  it.each([
+    ['merged', { json: { state: 'closed', merged: true, auto_merge: null } }, 'enabled'],
+    ['still set', { json: { state: 'open', merged: false, auto_merge: { merge_method: 'merge' } } }, 'unknown'],
+    ['unreadable', { status: 403 }, 'unknown'],
+  ])('not confirmed, read back %s', async (_name, after, outcome) => {
+    const g = github({ graphql: { status: 502 }, after });
+    expect((await g.provider.openChangeRequest(input)).autoMerge).toBe(outcome);
+  });
+
+  it('a definite refusal (HTTP 401) is not followed by a disable', async () => {
+    const g = github({ graphql: { status: 401 } });
+    await g.provider.openChangeRequest(input);
+    expect(g.mutations()).toHaveLength(1);
+  });
+
+  it.each(['true', 1, {}])('asks only for the boolean true, not %p', async autoMerge => {
+    const g = github();
+    const r = await g.provider.openChangeRequest({ ...input, autoMerge: autoMerge as unknown as boolean });
+    expect(r.autoMerge).toBeUndefined();
+    expect(g.mutations()).toEqual([]);
+  });
+
+  it.each([undefined, null, 0, ''])('writes only when shadowMode is false, not %p', async shadowMode => {
+    const g = github({ shadowMode });
+    expect((await g.provider.openChangeRequest(input)).status).toBe('shadow_skip');
+    expect(g.seen.filter(s => s.method !== 'GET')).toEqual([]);
   });
 });
 
@@ -200,6 +309,41 @@ describe('the operator switch and the shadow boundary', () => {
     const r = await w.provider.openChangeRequest({ ...input, environment });
     expect(r).toMatchObject({ status: 'opened', autoMerge: 'not_allowed' });
     expect(w.simulated.requests[0].autoMerge).toBe(false);
+  });
+
+  it.each(['true', 1, {}])('passes the resolved switch to the provider for %p', async autoMerge => {
+    const w = wrapped({ environments: [] });
+    const r = await w.provider.openChangeRequest({ ...input, autoMerge: autoMerge as unknown as boolean, environment: 'prod' });
+    expect(r.autoMerge).toBeUndefined();
+    expect(w.simulated.requests[0].autoMerge).toBe(false);
+  });
+
+  it.each(['true', 1, {}])('the simulator asks only for the boolean true, not %p', async autoMerge => {
+    const r = await createSimulatedGitOpsProvider().openChangeRequest({ ...input, autoMerge: autoMerge as unknown as boolean });
+    expect(r.autoMerge).toBeUndefined();
+  });
+
+  it('a list given as a string allows nothing', async () => {
+    const w = wrapped({ environments: 'dev-prod' as unknown as string[] });
+    expect((await w.provider.openChangeRequest(input)).autoMerge).toBe('not_allowed');
+  });
+
+  it.each([undefined, null, 0, ''])('is live only when shadowMode is false, not %p', async shadowMode => {
+    const simulated = createSimulatedGitOpsProvider();
+    const provider = shadowGitOpsProvider(simulated, { shadowMode: shadowMode as unknown as boolean, logger });
+    await expect(provider.openChangeRequest(input)).rejects.toMatchObject({ code: 'CONFIG_INVALID' });
+    expect(simulated.requests).toEqual([]);
+  });
+
+  it('audits an unknown outcome as unknown', async () => {
+    const simulated = createSimulatedGitOpsProvider();
+    const unsure: GcpGitOpsProvider = {
+      ...simulated,
+      openChangeRequest: async i => ({ ...(await simulated.openChangeRequest(i)), autoMerge: 'unknown' }),
+    };
+    const w = wrapped({ environments: ['dev'], provider: unsure });
+    expect((await w.provider.openChangeRequest(input)).autoMerge).toBe('unknown');
+    expect(w.rows[1].details.outcome).toBe('unknown');
   });
 
   it('forwards an allowed request and writes a separate audit row', async () => {

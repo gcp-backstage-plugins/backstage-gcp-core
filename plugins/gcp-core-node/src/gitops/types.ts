@@ -45,7 +45,10 @@ export interface GitOpsChangeRequestInput {
    * when the operator allows `environment` (`gcpCore.gitops.autoMerge.environments`).
    */
   autoMerge?: boolean;
-  /** The environment the change is about, matched exactly against the operator's list; required for `autoMerge`. */
+  /**
+   * The environment the change is about, matched exactly against the operator's list; required for `autoMerge`. It is
+   * what the plugin declares: gcp-core does not compare it with the files changed.
+   */
   environment?: string;
 }
 

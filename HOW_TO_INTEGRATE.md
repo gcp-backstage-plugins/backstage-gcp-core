@@ -136,19 +136,32 @@ for group reads.
   - **GitOps auto-merge** (off by default). `gcpCore.gitops.autoMerge.environments` lists the environments where a
     plugin may ask the forge to merge its change request (`autoMerge: true` with `environment`, matched exactly).
     **A change may then merge without any human review**: the forge applies its own rules and nothing more. The result
-    says `enabled`, `unsupported_or_blocked` (the change request stays open, with a warning that says why) or
-    `not_allowed` (the switch; the forge is not asked). A provider you override must honour the field itself; one that
-    ignores it is reported as `unsupported_or_blocked`. In shadow mode nothing is written.
+    says `enabled`, `unsupported_or_blocked` (the change request stays open, with a warning that says why), `unknown`
+    (the forge did not confirm and the state could not be settled: **check the change request**) or `not_allowed` (the
+    switch; the forge is not asked). When the forge does not confirm (no answer, server error), gcp-core cancels the
+    auto-merge and reads the change request again; a request the forge is still processing may set it after that read.
+    A provider you override must honour the field itself; one that ignores it is reported as `unsupported_or_blocked`.
+    In shadow mode nothing is written.
+    - **`environment` is what the plugin declares**: gcp-core cannot compare it with the files the change touches. Allow
+      an environment only for plugins you trust to declare it truthfully, and let the forge's rules on those paths
+      (code owners, approvals) hold what must be reviewed.
     - **GitLab** (17.11 or later): the merge request is merged when its merge checks pass (pipeline, approvals,
       threads…), at once if they already do; with no required approval, nobody has to read it. gcp-core asks only once
       the merge request has a pipeline (it waits about 10 seconds), so a project without merge request or branch
-      pipelines is never merged automatically. Turn on **Pipelines must succeed** and the approval rules you need
-      ([auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)). GitLab cancels the request
-      when a new commit is pushed to the branch.
+      pipelines is never merged automatically.
+      **Requirement: turn on Pipelines must succeed**, and the approval rules you need
+      ([auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)). Without it, a branch pipeline that
+      already succeeded lets GitLab merge before the merge request pipeline exists. GitLab cancels the request when a
+      new commit is pushed to the branch.
+      **Merge trains**: before GitLab 19.1, this API request merges directly, outside the train
+      ([merge a merge request](https://docs.gitlab.com/api/merge_requests/#merge-a-merge-request)); do not list
+      environments of a project that uses merge trains on an older version.
     - **GitHub**: needs **Allow auto-merge** on the repository, and a **ruleset** on the base branch that requires at
       least one approval and dismisses stale approvals on push; a classic branch protection rule is not read, so it
-      does not count. A person therefore approves every change merged this way, a later commit included. Without that
-      ruleset, or when the pull request can already be merged, it stays open. The merge method asked for is a merge
+      does not count. An approval is therefore required again after a later commit, but whoever pushed that commit may
+      be the one who approves it: also turn on **Require approval of the most recent reviewable push**
+      ([available rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)).
+      Without that ruleset, or when the pull request can already be merged, it stays open. The merge method asked for is a merge
       commit: a repository that forbids it keeps the pull request open.
   - ITSM tickets and GitOps change requests: the fields a plugin sets itself (`plugin`, `action`, `projectId`,
     `actorEmail`, and the optional `projectId` of a change request) must have a strict format (kebab-case plugin id,

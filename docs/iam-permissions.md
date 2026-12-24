@@ -37,8 +37,8 @@ Only for the environments listed. The token is the one that opens the change req
 
 | Forge | Permission | Why |
 |---|---|---|
-| GitLab | the token's identity may merge into the target branch (protected branch, **Allowed to merge**); scope `api` | [`PUT …/merge_requests/:iid/merge`](https://docs.gitlab.com/api/merge_requests/#merge-a-merge-request), plus reading [the version](https://docs.gitlab.com/api/version/) |
-| GitHub | write access to the repository (**Contents** and **Pull requests**: read and write); **Metadata**: read | [`enablePullRequestAutoMerge`](https://docs.github.com/en/graphql/reference/mutations#enablepullrequestautomerge) and [the rules of the base branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch) |
+| GitLab | the token's identity may merge into the target branch (protected branch, **Allowed to merge**); scope `api` | [`PUT …/merge_requests/:iid/merge`](https://docs.gitlab.com/api/merge_requests/#merge-a-merge-request), plus reading [the version](https://docs.gitlab.com/api/version/) and, when the merge call is not confirmed, [cancelling it](https://docs.gitlab.com/api/merge_requests/#cancel-merge-when-pipeline-succeeds-deprecated) |
+| GitHub | write access to the repository (**Contents** and **Pull requests**: read and write); **Metadata**: read | [`enablePullRequestAutoMerge`](https://docs.github.com/en/graphql/reference/mutations#enablepullrequestautomerge) and [the rules of the base branch](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch); when not confirmed, [`disablePullRequestAutoMerge`](https://docs.github.com/en/graphql/reference/mutations#disablepullrequestautomerge) |
 
 Do not give the token a role that may bypass approval rules or rulesets: auto-merge needs none.
 
