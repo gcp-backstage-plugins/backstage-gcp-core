@@ -53,6 +53,16 @@ const ALLOWED = [/^package\.json$/, /^README\.md$/, /^LICENSE$/, /^NOTICE$/, /^d
 const TEST_FILE = /(^|\/)(__tests__|__fixtures__|__mocks__|__testUtils__)\/|\.(test|spec|stories)\.|(^|\/)setupTests\./;
 // Directories that only exist on a build machine. The build directory itself is added by the caller.
 const MACHINE_PATHS = ['/home/runner/', '/__w/', '/Users/', 'file:///'];
+/**
+ * Whether `files` declares this file beside the build (`migrations/` of a backend): a file or a directory, never a glob.
+ * `dist` stays under ALLOWED, and `src` is never published.
+ */
+const declaredByFiles = (manifest, file) =>
+  (manifest.files ?? [])
+    .map(entry => entry.replace(/^\.?\//, '').replace(/(\/\*\*(\/\*)?|\/)$/, ''))
+    .filter(entry => entry && !/[!*?{}[\]]/.test(entry) && !['dist', 'src'].includes(entry.split('/')[0]))
+    .some(entry => file === entry || file.startsWith(`${entry}/`));
+
 const DEPENDENCY_FIELDS = ['dependencies', 'peerDependencies', 'optionalDependencies'];
 
 /** Every reason this tarball must not be published; an empty list when it is fine. */
@@ -66,7 +76,8 @@ function checkTarball(tarball, { name, version, siblings, repositoryUrl, buildRo
 
   for (const file of entries.keys()) {
     // backstage-cli's prepack turns config.d.ts into the file `configSchema` names (config.schema.json).
-    const declared = typeof manifest.configSchema === 'string' && (file === manifest.configSchema || file === 'config.d.ts');
+    const schema = typeof manifest.configSchema === 'string' && (file === manifest.configSchema || file === 'config.d.ts');
+    const declared = schema || declaredByFiles(manifest, file);
     if (TEST_FILE.test(file)) bad(`test or fixture file ${file}`);
     else if (!declared && (file.split('/').includes('..') || !ALLOWED.some(rule => rule.test(file)))) {
       bad(`unexpected file ${file}`);

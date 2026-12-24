@@ -33,7 +33,7 @@ function report(dir) {
 
 function table(results) {
   summary('| Package | Version | Status |\n|---|---|---|');
-  for (const r of results) summary(`| ${r.name} | ${r.version} | ${r.status} |`);
+  for (const r of results) summary(`| ${r.name} | ${r.version} | ${r.status}${r.note ? ` (${r.note})` : ''} |`);
 }
 
 async function main() {

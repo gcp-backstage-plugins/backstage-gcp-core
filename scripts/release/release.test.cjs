@@ -99,6 +99,27 @@ describe('pack check', () => {
     it(`rejects ${title}`, () => assert.match(problems(change), message));
   }
 
+  const declaring = (entries, files) =>
+    problems((all, manifest) => {
+      manifest.files = entries;
+      Object.assign(all, files);
+    });
+
+  it('accepts what `files` declares beside the build, as the migrations of a backend', () => {
+    for (const entry of ['migrations', 'migrations/', './migrations', 'migrations/**/*']) {
+      assert.equal(declaring(['dist', entry], { 'migrations/001_init.js': 'x', 'migrations/sql/002.sql': 'x' }), '', entry);
+    }
+    assert.equal(declaring(['dist', 'seeds.json'], { 'seeds.json': '{}' }), '');
+  });
+
+  it('keeps refusing the rest, whatever `files` says', () => {
+    assert.match(declaring(['dist', 'migrations'], { 'other/a.js': 'x' }), /unexpected file other\/a\.js/);
+    assert.match(declaring(['dist'], { 'dist/a.ts.orig': 'x' }), /unexpected file dist\/a\.ts\.orig/);
+    assert.match(declaring(['dist/**', 'src'], { 'src/index.ts': 'x' }), /unexpected file src\/index\.ts/);
+    assert.match(declaring(['migrations'], { 'migrations/001.test.js': 'x' }), /test or fixture file/);
+    assert.match(declaring(['migrations'], { 'migrations-old/1.js': 'x' }), /unexpected file/);
+  });
+
   it('rejects a tarball changed after it was packed', () => {
     const root = t.repository();
     const { dir, manifest } = t.packed();
@@ -232,6 +253,67 @@ describe('publication against a local registry, with the real npm', () => {
       const before = server.puts.length;
       await assert.rejects(publish(server, t.packed({ marker: ' changed' })), /other content.*Nothing was published/);
       assert.equal(server.puts.length, before);
+    } finally {
+      server.close();
+    }
+  });
+
+  const release_ = (server, version, tag = 'next') =>
+    publishAll({ ...t.packed({ version }), tag, registry: server.url, provenance: false, env: server.env });
+  const tagOf = (server, name, tag = 'next') => server.store.get(name)['dist-tags'][tag];
+
+  it('never moves a dist-tag to a lower version', async () => {
+    const server = await t.registry();
+    try {
+      await release_(server, '1.10.0');
+      const before = server.puts.length;
+      await assert.rejects(release_(server, '1.9.0'), /lower version[\s\S]*@demo\/a[\s\S]*1\.10\.0[\s\S]*Nothing was published/);
+      assert.equal(server.puts.length, before);
+      assert.equal(tagOf(server, '@demo/a'), '1.10.0');
+      assert.deepEqual(statuses(await release_(server, '1.9.0', 'maintenance')), ['@demo/a:published', '@demo/b:published']);
+      assert.equal(tagOf(server, '@demo/a'), '1.10.0');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('refuses the late re-run of a publication that failed halfway', async () => {
+    let failing = true;
+    const server = await t.registry({ reject: name => failing && name === '@demo/b' });
+    try {
+      const old = t.packed({ version: '1.0.0' });
+      assert.deepEqual(statuses(await publish(server, old)), ['@demo/a:published', '@demo/b:failed']);
+      failing = false;
+      await release_(server, '1.0.1');
+      const before = server.puts.length;
+      await assert.rejects(publish(server, old), /lower version[\s\S]*@demo\/b/);
+      assert.equal(server.puts.length, before);
+      assert.equal(tagOf(server, '@demo/b'), '1.0.1');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('a pre-release ranks below its release', async () => {
+    const server = await t.registry();
+    try {
+      await release_(server, '1.0.0-stage');
+      await release_(server, '1.0.0');
+      await assert.rejects(release_(server, '1.0.0-bootstrap.0'), /lower version/);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('says when a version already published does not move the dist-tag asked for', async () => {
+    const server = await t.registry();
+    try {
+      const release1 = t.packed();
+      await publish(server, release1);
+      const again = await publishAll({ ...release1, tag: 'latest', registry: server.url, provenance: false, env: server.env });
+      assert.deepEqual(statuses(again), ['@demo/a:already-published', '@demo/b:already-published']);
+      assert.match(again[0].note, /"latest" not moved/);
+      assert.equal((await publish(server, release1))[0].note, undefined);
     } finally {
       server.close();
     }

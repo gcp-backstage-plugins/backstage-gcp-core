@@ -40,15 +40,41 @@ function refusals({ env, root, manifest, tarballRepository, tag, npmVersion }) {
   return why;
 }
 
-/** Integrity of name@version on the registry, or undefined when absent. Any other answer than 200 or 404 throws. */
-async function published(registry, name, version, fetchImpl = fetch) {
+/** Precedence of two semantic versions (semver 2.0.0, item 11): negative, zero or positive. */
+function compareVersions(a, b) {
+  const [x, y] = [a, b].map(v => {
+    const [, core, pre] = /^([^-+]*)(?:-([^+]*))?/.exec(v);
+    return { core: core.split('.').map(Number), pre: pre === undefined ? [] : pre.split('.') };
+  });
+  for (let i = 0; i < 3; i += 1) if (x.core[i] !== y.core[i]) return x.core[i] - y.core[i];
+  if (x.pre.length === 0 || y.pre.length === 0) return y.pre.length - x.pre.length;
+  for (let i = 0; i < Math.min(x.pre.length, y.pre.length); i += 1) {
+    const [l, r] = [x.pre[i], y.pre[i]];
+    if (l === r) continue;
+    const [ln, rn] = [/^\d+$/.test(l), /^\d+$/.test(r)];
+    if (ln && rn) return Number(l) - Number(r);
+    if (ln !== rn) return ln ? -1 : 1;
+    return l < r ? -1 : 1;
+  }
+  return x.pre.length - y.pre.length;
+}
+
+/** The registry's document of a package, or undefined when absent. Any other answer than 200 or 404 throws. */
+async function lookup(registry, name, fetchImpl = fetch) {
   const url = new URL(name.replace('/', '%2f'), registry);
   const response = await fetchImpl(url, { headers: { accept: 'application/json', 'cache-control': 'no-cache' } });
   if (response.status === 404) return undefined;
   if (!response.ok) throw new Error(`cannot read ${name} on the registry: HTTP ${response.status}`);
-  const dist = (await response.json()).versions?.[version]?.dist;
-  return dist ? dist.integrity ?? 'unknown' : undefined;
+  return response.json();
 }
+
+const integrityOf = (document, version) => {
+  const dist = document?.versions?.[version]?.dist;
+  return dist ? dist.integrity ?? 'unknown' : undefined;
+};
+
+/** Integrity of name@version on the registry, or undefined when absent. */
+const published = async (registry, name, version, fetchImpl) => integrityOf(await lookup(registry, name, fetchImpl), version);
 
 const runNpm = (args, options) =>
   new Promise(resolve => {
@@ -60,19 +86,33 @@ const runNpm = (args, options) =>
 /**
  * Publishes the packages of `dir`, dependencies first. Stops at the first failure. Returns one status per package:
  * published, already-published, failed or not-attempted. Publishes nothing when a version on the registry holds other
- * content than ours.
+ * content than ours, or when `tag` already names a higher version of a package still to send (a dist-tag never moves
+ * down, whichever run asks).
  */
 async function publishAll({ dir, manifest, tag, registry = NPM_REGISTRY, provenance = true, npm = runNpm, env }) {
   const results = manifest.packages.map(p => ({ ...p, status: 'not-attempted' }));
   const conflicts = [];
+  const lower = [];
   for (const result of results) {
-    const found = await published(registry, result.name, result.version);
-    if (found === result.integrity) result.status = 'already-published';
-    else if (found !== undefined) conflicts.push([result.name, result.version].join('@'));
+    const document = await lookup(registry, result.name);
+    const found = integrityOf(document, result.version);
+    const tagged = document?.['dist-tags']?.[tag];
+    if (found === result.integrity) {
+      result.status = 'already-published';
+      if (tagged !== result.version) result.note = `dist-tag "${tag}" not moved, it names ${tagged ?? 'no version'}`;
+    } else if (found !== undefined) conflicts.push([result.name, result.version].join('@'));
+    else if (tagged && compareVersions(result.version, tagged) < 0) lower.push(`${result.name} (${tag} is ${tagged})`);
   }
   if (conflicts.length > 0) {
     const error = new Error(
       `already on the registry with other content: ${conflicts.join(', ')}. Nothing was published: release a new version.`,
+    );
+    error.results = results;
+    throw error;
+  }
+  if (lower.length > 0) {
+    const error = new Error(
+      `the dist-tag "${tag}" would move to a lower version: ${lower.join(', ')}. Nothing was published: use another dist-tag, or release a higher version.`,
     );
     error.results = results;
     throw error;
@@ -106,4 +146,4 @@ async function release({ root, dir, tag, env, npmVersion, ...options }) {
   return publishAll({ dir, manifest, tag, env, ...options });
 }
 
-module.exports = { NPM_REGISTRY, MIN_NPM, atLeast, repositorySlug, refusals, published, publishAll, release };
+module.exports = { NPM_REGISTRY, MIN_NPM, atLeast, repositorySlug, refusals, compareVersions, published, publishAll, release };

@@ -24,7 +24,8 @@ node scripts/release/cli.cjs pack --out "$(mktemp -d)"
 
 In GitHub: Actions, "Release", run with `dry_run` ticked (the default), from any branch; the tarballs are the
 `packages` artifact of the run. The pack check also runs in CI. It refuses a test or fixture file, a file outside the
-allow-list (`dist/`, `README.md`, `LICENSE`, `NOTICE`, `package.json`, the declared configuration schema), an
+allow-list (`dist/`, `README.md`, `LICENSE`, `NOTICE`, `package.json`, the declared configuration schema, and the
+other files and directories `files` names, such as `migrations/`; never `src/`), an
 unresolved `workspace:` range, a missing entry point and an absolute path.
 
 ## Settings, once
@@ -56,14 +57,22 @@ No GitHub Actions permission to create pull requests is needed.
 ## First publication
 
 npm accepts a trusted publisher only for a package that already exists
-([`npm trust`](https://docs.npmjs.com/cli/v11/commands/npm-trust), "Package must exist"). The first version of each
-package is therefore published by hand, with 2FA, as a throwaway **bootstrap** pre-release. The first real version then
-goes through the workflow and has provenance like every later one. A new trusted publisher **expires after 2 days**
-without a successful publication: do steps 3 to 5 in one sitting.
+([`npm trust`](https://docs.npmjs.com/cli/v11/commands/npm-trust), "Package must exist"). Two ways to create the four
+packages by hand, with 2FA; either way the first real version then goes through the workflow and has provenance like
+every later one. A new trusted publisher **expires after 2 days** without a successful publication: do the steps in one
+sitting.
+
+| | Staged (recommended, try first) | Bootstrap (fallback) |
+|---|---|---|
+| What becomes public before the first real version | a placeholder `0.0.0-stage`, no code | a `X.Y.Z-bootstrap.0` pre-release with the code |
+| 2FA | to approve or reject the staged version | at each `npm publish` |
+| Proven by npm's documentation | creating a new package; the rest [is not said](#what-npms-pages-do-not-say) | yes |
+
+Both start the same way:
 
 1. Merge the release pull request (see [A release](#a-release)), so that `master` holds the version to publish.
 2. Run the dry run on `master` and read the file lists.
-3. Publish the bootstrap version from a fresh clone of `master` (Node 24; `npm trust` below needs npm 11.15 or later,
+3. From a fresh clone of `master` (Node 24; `npm stage` and `npm trust` need npm 11.15 or later,
    `npm install -g npm@^11.15.0`):
 
    ```bash
@@ -72,13 +81,52 @@ without a successful publication: do steps 3 to 5 in one sitting.
    OUT=$(mktemp -d)
    node scripts/release/cli.cjs pack --out "$OUT" --prerelease bootstrap.0
    npm login
+   ```
+
+### Staged way
+
+[Staged publishing](https://docs.npmjs.com/staged-publishing) of a package that does not exist creates it with the
+public placeholder `0.0.0-stage`; the staged files stay private until a 2FA approval. **Never approve** this staged
+version: it only serves to create the package. Try it on `common` alone, and go on only if every check passes.
+
+4. Stage, then look at what the registry shows:
+
+   ```bash
+   n=@gcp-backstage/backstage-plugin-gcp-core-common
+   npm stage publish "$OUT"/gcp-backstage-backstage-plugin-gcp-core-common-*.tgz --access public --tag bootstrap
+   npm view "$n" versions dist-tags   # expected: 0.0.0-stage only
+   npm stage list "$n"                # note the stage id
+   ```
+
+5. Reject the staged version, then check that the package is still there:
+
+   ```bash
+   npm stage reject <stage-id>
+   npm view "$n" versions
+   ```
+
+6. Give it its trusted publisher:
+
+   ```bash
+   npm trust github "$n" --file release.yml \
+     --repository gcp-backstage-plugins/backstage-gcp-core --environment npm-publish --allow-publish
+   ```
+
+7. All three worked: repeat steps 4 to 6 for `node`, `backend` and `react`, then go on at step 10. A step was refused,
+   or the package disappeared: reject whatever is still staged and use the bootstrap way for the packages not done.
+
+### Bootstrap way (fallback)
+
+8. Publish the bootstrap pre-release of the packages not yet created:
+
+   ```bash
    for f in $(jq -r '.packages[].file' "$OUT/release-manifest.json"); do
      npm publish "$OUT/$f" --access public --tag bootstrap || break
    done
    ```
 
    If one fails, run the loop again for the files not yet published.
-4. Give each package its trusted publisher. `--allow-publish` matters: without it a new configuration only allows
+9. Give each package its trusted publisher. `--allow-publish` matters: without it a new configuration only allows
    staged publishing.
 
    ```bash
@@ -92,28 +140,42 @@ without a successful publication: do steps 3 to 5 in one sitting.
    On npmjs.com instead: package, Settings, Trusted publishing, GitHub Actions; organization `gcp-backstage-plugins`,
    repository `backstage-gcp-core`, workflow `release.yml`, environment `npm-publish`, allow `npm publish`. npm does not
    check these values when saving: a typo only shows at the publication.
-5. Publish the real version, as in [A release](#a-release), with the dist-tag `latest`. npm may have set `latest` on the
-   bootstrap version when it created the package; this moves it.
-6. Verify and close the door:
 
-   ```bash
-   for p in common node backend react; do
-     n=@gcp-backstage/backstage-plugin-gcp-core-$p
-     npm view "$n" dist-tags
-     npm deprecate "$n@<version>-bootstrap.0" "Bootstrap publication, do not use"
-     npm dist-tag rm "$n" bootstrap
-   done
-   ```
+### Then, either way
 
-   On each package: Settings, Publishing access, "Require two-factor authentication and disallow tokens". The package
-   page shows the provenance of the real version.
+10. Publish the real version, as in [A release](#a-release), with the dist-tag `latest`. npm may have set `latest` on
+    the placeholder or the bootstrap version when it created the package; this moves it.
+11. Verify and close the door:
+
+    ```bash
+    for p in common node backend react; do
+      n=@gcp-backstage/backstage-plugin-gcp-core-$p
+      npm view "$n" versions dist-tags
+    done
+    ```
+
+    After the bootstrap way, for each package: `npm deprecate "$n@<version>-bootstrap.0" "Bootstrap publication, do not
+    use"` and `npm dist-tag rm "$n" bootstrap`. On each package: Settings, Publishing access, "Require two-factor
+    authentication and disallow tokens". The package page shows the provenance of the real version.
+
+### What npm's pages do not say
+
+Read 2026-12-24 in npm's [staged publishing](https://docs.npmjs.com/staged-publishing) and
+[`npm stage`](https://docs.npmjs.com/cli/v11/commands/npm-stage) pages. None of this is stated there; the trial on one
+package answers it:
+
+- whether `npm trust` accepts a package that only holds the `0.0.0-stage` placeholder;
+- whether rejecting the only staged version leaves the package and its placeholder in place;
+- which dist-tags the placeholder gets, and whether it can be deprecated or removed;
+- whether `npm stage publish` takes a packed tarball (the synopsis takes a `<package-spec>`, the examples a directory).
 
 ## A release
 
 1. On a branch from `master`: `node scripts/release/cli.cjs version`. It sets the next version in the four packages,
    writes the section of [CHANGELOG.md](../CHANGELOG.md) and removes the files of `changelog.d/`. Open the pull request,
    have it reviewed, merge it.
-2. Wait for CI to pass on `master`, then:
+2. Wait for CI to pass on `master`. A merge commit that carries `[skip ci]` has no CI run, and the workflow refuses
+   it: start one with `gh workflow run ci.yml --ref master` and wait for it. Then:
 
    ```bash
    gh workflow run release.yml --ref master -f dry_run=false -f dist_tag=latest
@@ -134,6 +196,8 @@ No tag and no GitHub release are created: the provenance statement names the com
 | A stolen npm token | publishing access "disallow tokens" (step 6 above) |
 | The workflow run by mistake | `dry_run` is ticked by default; a real run waits for the approval |
 | Unfinished release | the publication refuses pending `changelog.d/` files and a version without changelog section |
+| An old run approved late | the publication refuses to move a dist-tag to a lower version, and sends nothing |
+| A version already published under `next`, run again with `latest` | nothing is sent and the run is green, but **the dist-tag does not move** (the table says so): `npm dist-tag add <name>@<version> latest`, with 2FA |
 
 `package.json` of the packages is not marked `private`: `npm publish` of the packed tarball would be refused too.
 
@@ -144,6 +208,8 @@ Packages published before the failure stay; because dependencies go first, each 
 
 - Fix the cause (settings, npm outage), then **Re-run failed jobs** on the same run, within 7 days: it sends the same
   tarballs, skips what the registry already holds and publishes the rest. Nothing is ever sent twice.
+- If a later version was released meanwhile, the re-run is refused: it would move the dist-tag back. Leave it; the
+  later version replaces it. A fix for an older line goes out under its own dist-tag, for example `maintenance`.
 - After a change in the code, or a new run that says a version is "already on the registry with other content":
   nothing was published by that run. Release a new patch version. A version number can never be reused, even after an
   unpublish ([npm publish](https://docs.npmjs.com/cli/v11/commands/npm-publish)).
@@ -162,6 +228,8 @@ Packages published before the failure stay; because dependencies go first, each 
 
 Copy `scripts/release/` and `.github/workflows/release.yml`; nothing in them names this repository (the checks of
 `release.test.cjs` read the packages found under `plugins/`). Each repository needs: `plugins/*` workspaces with one
-version, the Yarn release of `yarnPath`, a `ci.yml` workflow, `changelog.d/`, `CHANGELOG.md`, and in each package
+version, the Yarn release of `yarnPath`, a `ci.yml` workflow that can be started by hand (`workflow_dispatch`), `changelog.d/`, `CHANGELOG.md`, and in each package
 `README.md`, `LICENSE`, `NOTICE`, `repository`, `homepage`, `bugs`, `publishConfig.access`, a `prepack` that builds, and
-the two `prepublish` scripts. Then the same settings and first publication, with its own names.
+the two `prepublish` scripts. Remove `private: true` from every package to publish: it hides the package from the tool,
+silently. Dependencies on another repository of the suite must be npm ranges, not git pins: the pack check refuses
+those. Then the same settings and first publication, with its own names.
