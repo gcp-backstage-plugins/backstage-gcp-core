@@ -135,7 +135,7 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
         });
         if (!r.executed) return { status: 'shadow_skip', files: [], ...refused };
         // What the provider says it did wins over what it was asked.
-        const unasked = !allowed && (r.result.autoMerge === 'enabled' || r.result.autoMerge === 'unknown');
+        const unasked = !allowed && !['unsupported_or_blocked', 'not_allowed', undefined].includes(r.result.autoMerge);
         if (!allowed && !unasked) return { ...r.result, ...refused };
         if (r.result.status !== 'opened') return r.result;
         const result = unasked
