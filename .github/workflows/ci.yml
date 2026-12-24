@@ -147,3 +147,13 @@ jobs:
       - name: Generated files up to date
         if: ${{ !cancelled() }}
         run: yarn check:generated
+
+      # Release tooling (docs/RELEASING.md): its tests, then the dry run that checks what each package would hold.
+      # Last, because packing rebuilds the packages from a clean state. Publishes nothing.
+      - name: Release tooling tests
+        if: ${{ !cancelled() }}
+        run: node --test --test-concurrency=2 scripts/release/release.test.cjs
+
+      - name: Package content (pack check)
+        if: ${{ !cancelled() }}
+        run: node scripts/release/cli.cjs pack --out "$RUNNER_TEMP/packages"
