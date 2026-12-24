@@ -58,7 +58,7 @@ export interface GitOpsChangeRequestInput {
    *
    * Without it, a mutation built from an earlier read (`replaceFileMutation`, for one) can undo what was merged since,
    * with no conflict: **unsafe with auto-merge**, which is therefore asked only when every file in `mutations` is named.
-   * A provider you override must honour this field.
+   * A provider you override must honour this field and say so (`honoursExpectedVersions`).
    */
   expectedVersions?: Record<string, string | null>;
 }
@@ -81,6 +81,12 @@ export interface GitOpsFileVersion {
  */
 export interface GcpGitOpsProvider {
   readonly id: string;
+  /**
+   * Set by a provider of the adopter whose `openChangeRequest` refuses a file that moved and writes on the very commit
+   * it compared (`expectedVersions`). Without it, gcp-core compares the versions itself before calling it, never asks
+   * it for auto-merge, and warns. Not needed for the built-in providers.
+   */
+  readonly honoursExpectedVersions?: boolean;
   /** File content at `ref` (default branch when omitted), undefined when absent. */
   readFile(repository: string, path: string, ref?: string): Promise<string | undefined>;
   /**

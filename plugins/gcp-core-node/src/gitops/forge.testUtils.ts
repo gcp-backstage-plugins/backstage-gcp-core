@@ -54,7 +54,11 @@ export function createGitRepo(files: Record<string, string>) {
 
   setBranch('main', commitTree(writeTree(undefined, files), [], 'seed'));
 
+  /** Source branches that have an open change request. */
+  const requests = new Set<string>();
+
   const repo = {
+    requests,
     git,
     writeTree,
     commitTree,
@@ -89,8 +93,9 @@ export function createGitRepo(files: Record<string, string>) {
 }
 export type GitRepo = ReturnType<typeof createGitRepo>;
 
+type Hooked = 'lose' | { status: number; json?: unknown } | undefined | void;
 /** Runs before a request is served; `lose`: the request is served, then its answer never arrives. */
-export type Hook = (call: string) => 'lose' | { status: number; json?: unknown } | undefined | void;
+export type Hook = (call: string) => Hooked | Promise<Hooked>;
 
 export interface Seen {
   method: string;
@@ -108,7 +113,7 @@ function fakeHost(serve: (method: string, path: string, url: URL, body: any) => 
     const url = new URL(u);
     const body = init.body ? JSON.parse(init.body) : undefined;
     seen.push({ method: init.method, path: url.pathname, query: Object.fromEntries(url.searchParams), body });
-    const hooked = state.hook?.(`${init.method} ${url.pathname}`);
+    const hooked = await state.hook?.(`${init.method} ${url.pathname}`);
     const r: Answer = typeof hooked === 'object' ? hooked : serve(init.method, url.pathname, url, body);
     if (hooked === 'lose') throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
     const status = r.status ?? 200;
@@ -158,7 +163,8 @@ export function fakeGitlab(repo: GitRepo) {
       repo.setBranch(body.branch, sha);
       return { status: 201, json: { id: sha } };
     }
-    if (call === `GET ${P}/merge_requests`) return { json: [] };
+    if (call === `GET ${P}/merge_requests`) return { json: repo.requests.has(url.searchParams.get('source_branch')!) ? [{ iid: 9 }] : [] };
+    if (call === `POST ${P}/merge_requests`) repo.requests.add(body.source_branch);
     if (call === `POST ${P}/merge_requests`) return { status: 201, json: { iid: 9, web_url: 'https://git.example.com/grp/iac/-/merge_requests/9' } };
     if (call === 'GET /api/v4/version') return { json: { version: '17.11.0' } };
     if (call === `GET ${P}/merge_requests/9`) return { json: { state: 'opened', merge_when_pipeline_succeeds: false, head_pipeline: {}, detailed_merge_status: 'mergeable' } };
@@ -207,7 +213,8 @@ export function fakeGithub(repo: GitRepo) {
       repo.setBranch(branch, body.sha);
       return { status: 201, json: { ref: body.ref, object: { sha: body.sha } } };
     }
-    if (call === `GET ${R}/pulls`) return { json: [] };
+    if (call === `GET ${R}/pulls`) return { json: repo.requests.has(url.searchParams.get('head')!.replace('o:', '')) ? [{ number: 9 }] : [] };
+    if (call === `POST ${R}/pulls`) repo.requests.add(body.head);
     if (call === `POST ${R}/pulls`) return { status: 201, json: { number: 9, node_id: 'PR_9', html_url: 'https://git.example.com/o/iac/pull/9' } };
     if (call === `GET ${R}/pulls/9`) return { json: { state: 'open', merged: false, auto_merge: null } };
     if (call === `GET ${R}/rules/branches/main`) {

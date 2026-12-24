@@ -249,13 +249,13 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
       }
       return call.startsWith('GET') && call === forge.open.replace('POST', 'GET') ? { status: 200, json: [{}] } : undefined;
     };
-    await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', details: { branchLeft: BRANCH } });
     expect(repo.branches()).toContain(BRANCH);
   });
 
-  it('a lost answer while the change request is opened leaves no branch, and the retry opens it', async () => {
+  it('an opening that failed without a change request leaves no branch, and the retry opens it', async () => {
     const g = setup();
-    g.state.hook = call => (call === forge.open ? 'lose' : undefined);
+    g.state.hook = call => (call === forge.open ? { status: 503 } : undefined);
     await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
     expect(repo.branches()).toEqual(['main']);
     g.state.hook = undefined;
@@ -267,6 +267,98 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
     g.state.hook = call => (call === forge.open ? { status: 422 } : undefined);
     await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
     expect(repo.branches()).toEqual(['main']);
+  });
+
+  describe('a branch is deleted only with proof that this call created it and that nothing else holds on it', () => {
+    const left = { details: { branchLeft: BRANCH }, message: expect.stringContaining(`branch ${BRANCH} was left`) };
+    const list = () => forge.open.replace('POST', 'GET');
+
+    it.each([
+      ['with its change request open', false],
+      ['before its change request is open', true],
+    ])('an identical request made at the same time keeps its branch, %s', async (_name, forgetRequest) => {
+      const first = setup();
+      const second = setup();
+      let head: string | undefined;
+      second.state.hook = async call => {
+        if (call !== forge.write) return undefined;
+        expect((await first.provider.openChangeRequest(input([addApi('y')]))).status).toBe('opened');
+        if (forgetRequest) repo.requests.clear();
+        head = repo.resolve(BRANCH);
+        return { status: 504 };
+      };
+      await expect(second.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(head).toBeDefined();
+      expect(repo.resolve(BRANCH)).toBe(head);
+    });
+
+    it('a lost answer to the opening: the change request is there, so the branch stays and the error says so', async () => {
+      const g = setup();
+      g.state.hook = call => (call === forge.open ? 'lose' : undefined);
+      await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE', ...left });
+      expect(repo.branches()).toContain(BRANCH);
+    });
+
+    it.each([
+      ['lost', 503],
+      ['refused', 422],
+    ])('an opening %s on a branch somebody else has committed to: it stays', async (_name, status) => {
+      const g = setup();
+      g.state.hook = call => {
+        if (call !== forge.open) return undefined;
+        repo.push(BRANCH, { [OTHER]: 'theirs\n' });
+        return { status };
+      };
+      await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject(left);
+      expect(repo.read(BRANCH, OTHER)).toBe('theirs\n');
+    });
+
+    it.each([
+      ['the change requests cannot be listed', () => list()],
+      ['the branch cannot be read', () => undefined],
+      ['the branch cannot be deleted', () => undefined],
+    ])('when %s, the branch stays and the error says so', async (name, failing) => {
+      const g = setup();
+      let opening = false;
+      g.state.hook = call => {
+        if (call === forge.open) opening = true;
+        const broken =
+          call === forge.open ||
+          (opening && call === failing()) ||
+          (opening && name.endsWith('read') && /^GET .*(branches|ref\/heads)\/gcp-core/.test(call)) ||
+          (name.endsWith('deleted') && call.startsWith('DELETE'));
+        return broken ? { status: 503 } : undefined;
+      };
+      await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject(left);
+      expect(repo.branches()).toContain(BRANCH);
+    });
+
+    it('a lost answer to the branch write that cannot be looked into says the branch may be there', async () => {
+      const g = setup();
+      let writing = false;
+      g.state.hook = call => {
+        if (call === forge.write) {
+          writing = true;
+          return 'lose';
+        }
+        return writing && call.startsWith('GET') ? { status: 503 } : undefined;
+      };
+      await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject(left);
+      expect(repo.branches()).toContain(BRANCH);
+    });
+  });
+
+  it.each([1, 2])('a merge landing just before file %i is read is not part of what is written', async nth => {
+    const g = setup();
+    let reads = 0;
+    g.state.hook = call => {
+      if (/^GET .*(repository\/files|contents)\//.test(call) && ++reads === nth) repo.push('main', { [APIS]: withLine(SEED[APIS], 'storage'), [OTHER]: 'theirs\n' });
+    };
+    await g.provider.openChangeRequest(input([addApi('bigquery'), replaceFileMutation(OTHER, 'mine\n')]));
+    const tip = repo.resolve(BRANCH)!;
+    const [parent] = repo.parents(tip);
+    // The commit holds its parent's content plus the mutation: every file was read at that parent.
+    expect(repo.read(tip, APIS)).toBe(repo.read(parent, APIS)!.replace('compute\n', 'compute\nbigquery\n'));
   });
 
   const auto = { autoMerge: true, environment: 'dev' };
@@ -351,6 +443,79 @@ describe('the shadow boundary', () => {
       wrap(own, false).openChangeRequest({ ...input, autoMerge: true, environment: 'dev', expectedVersions: { [APIS]: undefined as never } }),
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
     expect(openChangeRequest).not.toHaveBeenCalled();
+  });
+
+  describe('a provider of the adopter that does not say it honours expectedVersions', () => {
+    const UNCHECKED = expect.stringContaining('does not say it honours expectedVersions');
+    /** Ignores `expectedVersions`, and gives no version of its own when `versions` is false. */
+    function adopter(versions = true) {
+      const simulated = seeded();
+      const asked: unknown[] = [];
+      const own: GcpGitOpsProvider = {
+        ...simulated,
+        readFileVersion: async (repository, path) => {
+          const file = await simulated.readFileVersion(repository, path);
+          return file && !versions ? { content: file.content, commitSha: file.commitSha } : file;
+        },
+        openChangeRequest: jest.fn(async ({ expectedVersions: _ignored, ...i }) => {
+          asked.push(i.autoMerge);
+          const { warnings: _none, ...r } = await simulated.openChangeRequest(i);
+          return i.autoMerge ? { ...r, autoMerge: 'enabled' as const } : r;
+        }),
+      };
+      return { own, asked, simulated };
+    }
+    const current = async (p: GcpGitOpsProvider) => (await p.readFileVersion('o/iac', APIS))!.version!;
+    const auto = { autoMerge: true, environment: 'dev' };
+
+    it.each([
+      ['stale', 'old'],
+      ['absent', null],
+    ])('is not called with a %s version: the boundary checks it first', async (_name, version) => {
+      for (const versions of version === null ? [true, false] : [true]) {
+        const { own } = adopter(versions);
+        await expect(wrap(own, false).openChangeRequest({ ...input, ...auto, expectedVersions: { [APIS]: version } })).rejects.toMatchObject({
+          code: 'CONFLICT',
+          details: { reason: 'file_moved' },
+        });
+        expect(own.openChangeRequest).not.toHaveBeenCalled();
+      }
+    });
+
+    it('is never asked for auto-merge, and the caller is told', async () => {
+      const { own, asked, simulated } = adopter();
+      const r = await wrap(own, false).openChangeRequest({ ...input, ...auto, expectedVersions: { [APIS]: await current(simulated) } });
+      expect(asked).toEqual([false]);
+      expect(r).toMatchObject({ status: 'opened', autoMerge: 'unsupported_or_blocked', warnings: [UNCHECKED] });
+    });
+
+    it('that gives no version: opened, without auto-merge, and the caller is told', async () => {
+      const { own, asked } = adopter(false);
+      const r = await wrap(own, false).openChangeRequest({ ...input, ...auto, expectedVersions: { [APIS]: 'whatever' } });
+      expect(asked).toEqual([false]);
+      expect(r).toMatchObject({ status: 'opened', autoMerge: 'unsupported_or_blocked', warnings: [UNCHECKED] });
+    });
+
+    it('is told so without auto-merge too', async () => {
+      const { own, simulated } = adopter();
+      const r = await wrap(own, false).openChangeRequest({ ...input, expectedVersions: { [APIS]: await current(simulated) } });
+      expect(r).toMatchObject({ status: 'opened', warnings: [UNCHECKED] });
+      expect(r.autoMerge).toBeUndefined();
+    });
+
+    it('that says it honours them is asked', async () => {
+      const { own, asked, simulated } = adopter();
+      const r = await wrap({ ...own, honoursExpectedVersions: true }, false).openChangeRequest({ ...input, ...auto, expectedVersions: { [APIS]: await current(simulated) } });
+      expect(asked).toEqual([true]);
+      expect(r.autoMerge).toBe('enabled');
+    });
+
+    it('the built-in provider needs no declaration', async () => {
+      const simulated = seeded();
+      const r = await wrap(simulated, false).openChangeRequest({ ...input, ...auto, expectedVersions: { [APIS]: await current(simulated) } });
+      expect(r).toMatchObject({ autoMerge: 'enabled' });
+      expect(r.warnings).toBeUndefined();
+    });
   });
 
   it('checks the versions in shadow mode', async () => {

@@ -4,7 +4,7 @@ import type { CloudIdentityGroupsClient, ServiceUsageClient } from '../clients';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from '../gitops';
 import { planMutations } from '../gitops/mutations';
 import { repoPath } from '../gitops/real';
-import { assertNotMoved, expectedVersions, UNVERSIONED, versioned } from '../gitops/versions';
+import { assertNotMoved, expectedVersions, honoursVersions, UNCHECKED, UNVERSIONED, versioned } from '../gitops/versions';
 import type { AuditLog } from '../helpers/audit';
 import { insideShadowWrite, isAuditAfterWriteError, shadowWrite } from '../helpers/shadowWrite';
 import type { GcpItsmHook } from '../itsm';
@@ -100,6 +100,21 @@ export function shadowNotificationProvider(provider: NotificationProvider, ctx: 
 }
 
 /**
+ * Compares the files the caller read with what the provider reads now. A file the provider gives no `version` for
+ * cannot be compared, only its presence when the caller says it was absent.
+ */
+async function assertStillAsRead(provider: GcpGitOpsProvider, input: GitOpsChangeRequestInput): Promise<void> {
+  const read = new Map<string, string | null | undefined>();
+  const comparable: Array<[string, string | null]> = [];
+  for (const [path, version] of expectedVersions(input, repoPath)) {
+    const file = await provider.readFileVersion(input.repository, path, input.baseBranch);
+    read.set(path, file ? file.version : null);
+    if (version === null || !file || file.version !== undefined) comparable.push([path, version]);
+  }
+  await assertNotMoved(comparable, async path => read.get(path));
+}
+
+/**
  * Same boundary for GitOps: in shadow mode the change is planned from the provider's reads (the preview stays
  * available) and the provider is never asked to write, built-in or override alike. Out of shadow mode the audit row
  * says `executed` for an opened change request, `no_change` when there was nothing to write.
@@ -118,13 +133,21 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
       const environments = Array.isArray(ctx.autoMergeEnvironments) ? ctx.autoMergeEnvironments : [];
       const allowed = asked && input.environment !== undefined && environments.includes(input.environment);
       // A value that names no version must not count as one, whatever the provider does with it.
-      expectedVersions(input, repoPath);
+      const expected = expectedVersions(input, repoPath);
+      // A provider that may ignore them is checked here, and never asked for auto-merge: this check cannot see a change
+      // merged between it and the provider's own write.
+      const unchecked = expected.length > 0 && !honoursVersions(provider);
       // Without the versions of what it was built from, a change is never merged without a person: enforced here too,
       // for a provider of the adopter that does not know the rule.
       const unversioned = allowed && !versioned(input);
       // The operator's switch, not the caller or the provider, decides whether the forge may be asked.
       const { autoMerge: wanted, ...rest } = input;
-      const forwarded: GitOpsChangeRequestInput = wanted === undefined ? rest : { ...rest, autoMerge: allowed && !unversioned };
+      const forwarded: GitOpsChangeRequestInput = wanted === undefined ? rest : { ...rest, autoMerge: allowed && !unversioned && !unchecked };
+      const notes = [...(unversioned ? [UNVERSIONED] : []), ...(unchecked ? [UNCHECKED] : [])];
+      const noted = (res: GitOpsChangeResult): GitOpsChangeResult =>
+        res.status === 'opened' && notes.length > 0
+          ? { ...res, warnings: [...(res.warnings ?? []).filter(w => !notes.includes(w)), ...notes] }
+          : res;
       const refused = asked && !allowed ? { autoMerge: 'not_allowed' as const } : {};
       const requested = asked ? { autoMerge: allowed ? 'requested' : 'not_allowed', environment: input.environment } : {};
       const event = {
@@ -134,6 +157,7 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
         details: { provider: provider.id, branch: input.branch, ...requested },
       };
       if (ctx.shadowMode === false) {
+        if (unchecked) await assertStillAsRead(provider, input);
         const r = await shadowWrite({
           ...ctx,
           ...event,
@@ -142,23 +166,19 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
         });
         if (!r.executed) return { status: 'shadow_skip', files: [], ...refused };
         // What the provider says it did wins over what it was asked.
-        const forbidden = !allowed || unversioned;
+        const forbidden = !allowed || unversioned || unchecked;
         const unasked = forbidden && !['unsupported_or_blocked', 'not_allowed', undefined].includes(r.result.autoMerge);
-        if (!allowed && !unasked) return { ...r.result, ...refused };
+        if (!allowed && !unasked) return noted({ ...r.result, ...refused });
         if (r.result.status !== 'opened') return r.result;
-        if (unversioned && !unasked) {
-          const warnings = [...(r.result.warnings ?? []).filter(w => w !== UNVERSIONED), UNVERSIONED];
-          return auditAutoMerge(provider.id, input, { ...r.result, autoMerge: 'unsupported_or_blocked', warnings }, ctx);
+        if (notes.length > 0 && allowed && !unasked) {
+          return auditAutoMerge(provider.id, input, noted({ ...r.result, autoMerge: 'unsupported_or_blocked' }), ctx);
         }
         const result = unasked
           ? { ...r.result, warnings: [...(r.result.warnings ?? []), 'the provider reports auto-merge although it was not allowed to ask: check the change request'] }
           : r.result;
-        return auditAutoMerge(provider.id, input, result, ctx);
+        return auditAutoMerge(provider.id, input, noted(result), ctx);
       }
-      await assertNotMoved(expectedVersions(input, repoPath), async p => {
-        const file = await provider.readFileVersion(input.repository, p, input.baseBranch);
-        return file ? file.version : null;
-      });
+      await assertStillAsRead(provider, input);
       const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p, input.baseBranch));
       if (files.length === 0) return { status: 'no_change', files, ...refused };
       await shadowWrite({ ...ctx, ...event, details: { ...event.details, files: files.map(f => f.path) }, write: async () => undefined });

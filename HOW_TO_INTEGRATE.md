@@ -159,10 +159,17 @@ for group reads.
     (`details.reason: 'branch_exists'`) and is never written to nor deleted: give each request its own branch name.
     **Without `expectedVersions`**, a mutation built from an earlier read (a whole file replaced, say) can undo what was
     merged since with no conflict: a person has to read the diff, so auto-merge is not asked. A provider you override
-    must give `version` and honour `expectedVersions` itself.
-    When the answer to a write is lost, gcp-core deletes the branch if it holds what it wrote and has no open change
-    request, so that the same request can be made again; if the forge cannot be reached for that either, or applies the
-    write later, the branch stays and the next attempt says `branch_exists`: delete it by hand or use another name.
+    should give `version`, honour `expectedVersions` itself and then say so (`honoursExpectedVersions: true`). Without
+    that declaration gcp-core compares the versions before calling it (presence only for a file it gives no `version`
+    for), **never asks it for auto-merge** and warns on the result, because a merge between that comparison and the
+    provider's own write is not seen.
+    **When a write or the opening of the change request fails** (refused, or its answer lost), the built-in providers
+    delete the branch only with proof: its head is the commit of this very call (each commit message ends with a
+    `Gcp-Core-Request: <random id>` line) and no change request is open on it. Then the same request can be made again.
+    In every other case the branch stays. The error then carries `details.branchLeft` (a forge that cannot be asked is
+    one such case), or is `branch_exists` when the branch holds something else: look at it and its change request before
+    deleting it, or use another name. A forge that applies a write after it was looked at leaves a branch too. A push
+    landing between that look and the deletion is not protected: the deletion does not check the head again.
   - **What a later merge does.** Once the change request is open, the forge merges it three ways against the target as
     it is then: changes to other lines are both kept; changes to the same lines are a conflict, which blocks the merge
     and an auto-merge with it (GitLab: [merge conflicts](https://docs.gitlab.com/user/project/merge_requests/conflicts/);
@@ -241,7 +248,8 @@ for group reads.
     (summary, details, title, description, commit message) is cut to its length cap, then neutralised so that no
     forge or tracker acts on it; those trusted values and ISO dates inside it stay intact. No line of a change request
     title, description or commit message reads as a git trailer, since a merge commit can carry it (a title such as
-    `feat: x` gets a zero-width space before it); ticket text keeps its `key: value` lines.
+    `feat: x` gets a zero-width space before it), except the `Gcp-Core-Request` line gcp-core adds to its commits;
+    ticket text keeps its `key: value` lines.
   - ITSM `webhook`: a JSON `POST` of the event with a `timestamp`; with `itsm.webhook.secret`, the headers
     `X-Gcp-Core-Timestamp` (Unix seconds) and `X-Gcp-Core-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`.
     The receiver recomputes the signature over the raw body and rejects an old timestamp. In shadow mode no ticket

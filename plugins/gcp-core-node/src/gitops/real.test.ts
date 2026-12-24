@@ -26,6 +26,11 @@ function host(route: Route) {
   return { fetch, seen };
 }
 const b64 = (s: string) => Buffer.from(s).toString('base64');
+/** The commit message without the mark of the call, which must be its last paragraph. */
+const unmarked = (message: string) => {
+  expect(message).toMatch(/\n\nGcp-Core-Request: [0-9a-f-]{36}$/);
+  return message.slice(0, message.lastIndexOf('\n\n'));
+};
 const input = {
   repository: 'grp/iac',
   branch: 'gcp-core/change-1',
@@ -70,7 +75,8 @@ describe('GitLab GitOps provider', () => {
     expect(r.changeRequest).toEqual({ repository: 'grp/iac', id: '9', url: 'https://gitlab.example.com/grp/iac/-/merge_requests/9', branch: 'gcp-core/change-1' });
     const commit = seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body;
     // The branch starts from the commit the files were read at, never from whatever the branch name points to by now.
-    expect(commit).toMatchObject({ branch: 'gcp-core/change-1', start_sha: 'head1', commit_message: 'Allow bigquery' });
+    expect(commit).toMatchObject({ branch: 'gcp-core/change-1', start_sha: 'head1' });
+    expect(unmarked(commit.commit_message)).toBe('Allow bigquery');
     expect(seen.filter(s => s.url.pathname.includes('/repository/files/')).map(s => s.url.searchParams.get('ref'))).toEqual(['head1', 'head1', 'head1']);
     expect(commit.actions.map((a: any) => [a.action, a.file_path])).toEqual([
       ['update', 'env/a.json'],
@@ -117,7 +123,7 @@ describe('GitLab GitOps provider', () => {
     });
     const mr = seen.find(s => s.url.pathname.endsWith('/merge_requests') && s.method === 'POST')!.body;
     expect(mr.title.replace(ZW, '')).toBe(FORGED);
-    const message: string = seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body.commit_message;
+    const message = unmarked(seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body.commit_message);
     for (const text of [mr.title, mr.description, message]) expect(text).not.toMatch(TRAILER_LINE);
     // A custom merge commit template that ends with the title (`%{title}`).
     expect(parsedTrailers(`Merge branch 'b' into 'main'\n\n${mr.title}\n`)).toBe('');
@@ -127,7 +133,7 @@ describe('GitLab GitOps provider', () => {
     const { fetch, seen } = host(route);
     const g = createGitlabGitOpsProvider({ baseUrl: 'https://gitlab.example.com', token: 't', shadowMode: false, fetch });
     await g.openChangeRequest({ ...input, title: FORGED, mutations: [replaceFileMutation('env/new.txt', 'n')] });
-    expect(seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body.commit_message).not.toMatch(TRAILER_LINE);
+    expect(unmarked(seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body.commit_message)).not.toMatch(TRAILER_LINE);
   });
 
   it('maps MR state and the head pipeline', async () => {
@@ -149,7 +155,13 @@ describe('GitLab GitOps provider', () => {
   });
 
   it('deletes the new branch when the merge request cannot be opened', async () => {
-    const { fetch, seen } = host((m, url, b) => (m === 'POST' && url.pathname === `${P}/merge_requests` ? { status: 422, json: {} } : route(m, url, b)));
+    let written: string | undefined;
+    const { fetch, seen } = host((m, url, b) => {
+      if (m === 'POST' && url.pathname === `${P}/repository/commits`) written = b.commit_message;
+      if (m === 'GET' && url.pathname === `${P}/repository/branches/gcp-core%2Fchange-1` && written) return { json: { commit: { parent_ids: ['head1'], message: written } } };
+      if (m === 'GET' && url.pathname === `${P}/merge_requests`) return { json: [] };
+      return m === 'POST' && url.pathname === `${P}/merge_requests` ? { status: 422, json: {} } : route(m, url, b);
+    });
     const g = createGitlabGitOpsProvider({ baseUrl: 'https://gitlab.example.com', token: 't', shadowMode: false, defaultBranch: 'main', fetch });
     await expect(g.openChangeRequest({ ...input, mutations: [replaceFileMutation('env/a.json', '{}\n')] })).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
     expect(seen.find(x => x.method === 'DELETE')?.url.pathname).toBe(`${P}/repository/branches/gcp-core%2Fchange-1`);
@@ -212,7 +224,8 @@ describe('GitHub GitOps provider', () => {
         { path: 'env/old.txt', mode: '100644', type: 'blob', sha: null },
       ],
     });
-    expect(post('/git/commits')).toEqual({ message: 'Allow bigquery', tree: 'tree1', parents: ['base1'] });
+    expect(post('/git/commits')).toEqual({ message: expect.any(String), tree: 'tree1', parents: ['base1'] });
+    expect(unmarked(post('/git/commits').message)).toBe('Allow bigquery');
     expect(post('/git/refs')).toEqual({ ref: 'refs/heads/gcp-core/change-1', sha: 'commit1' });
     expect(post('/pulls')).toMatchObject({ head: 'gcp-core/change-1', base: 'trunk', title: 'Allow bigquery' });
     expect(post('/issues/4/labels')).toEqual({ labels: ['gcp', 'allowlist'] });
@@ -294,7 +307,7 @@ describe('GitHub GitOps provider', () => {
     const { fetch, seen } = host(route);
     const g = createGithubGitOpsProvider({ token: 'ghp', shadowMode: false, fetch });
     await g.openChangeRequest({ ...input, repository: 'o/iac', title: 'Allow x\n\n\nskip-checks: true\nCo-authored-by: A <a@example.com>', mutations: [replaceFileMutation('env/a.json', '{}\n')] });
-    const message: string = seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message;
+    const message = unmarked(seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message);
     expect(message).not.toContain('\n');
     expect(message).not.toMatch(SKIP_DIRECTIVE);
   });
@@ -304,7 +317,7 @@ describe('GitHub GitOps provider', () => {
     const g = createGithubGitOpsProvider({ token: 'ghp', shadowMode: false, fetch });
     await g.openChangeRequest({ ...input, repository: 'o/iac', title: FORGED, commitMessage: `${FORGED}\nChangelog: added`, mutations: [replaceFileMutation('env/a.json', '{}\n')] });
     const pr = seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/pulls`)!.body;
-    const message: string = seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message;
+    const message = unmarked(seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message);
     expect(pr.title.replace(ZW, '')).toBe(FORGED);
     for (const text of [pr.title, message]) expect(text).not.toMatch(TRAILER_LINE);
     // "The default message includes the pull request number and title" (github/docs,
@@ -320,7 +333,7 @@ describe('GitHub GitOps provider', () => {
     const pr = seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/pulls`)!.body;
     expect(pr.title).toBe(title);
     expect(pr.body.split('\n')).toContain('Requested by: dev2@example.com');
-    expect(seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message).toBe(title);
+    expect(unmarked(seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message)).toBe(title);
   });
 
   it('a project id shaped like an issue reference (gl-123) is not kept as it is', async () => {
@@ -349,7 +362,7 @@ describe('GitHub GitOps provider', () => {
       const text = 'Budget of my-proj-123';
       await g.openChangeRequest({ ...input, repository: 'o/iac', title: text, description: text, commitMessage: text, projectId: 'my-proj-123', mutations: [replaceFileMutation('env/a.json', '{}\n')] });
       const pr = seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/pulls`)!.body;
-      const message: string = seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message;
+      const message = unmarked(seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message);
       for (const written of [pr.title, pr.body, message]) expect([prefixes, /proj-\d/i.test(written)]).toEqual([prefixes, kept]);
     }
   });
@@ -377,7 +390,7 @@ describe('GitHub GitOps provider', () => {
     });
     const pr = seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/pulls`)!.body;
     expect(pr.body.split('\n')).toContain(text);
-    expect(seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message).toBe(`Subject\n\n${text}`);
+    expect(unmarked(seen.find(s => s.method === 'POST' && s.url.pathname === `${R}/git/commits`)!.body.message)).toBe(`Subject\n\n${text}`);
   });
 
   it('refuses a branch that already exists', async () => {
@@ -388,7 +401,13 @@ describe('GitHub GitOps provider', () => {
   });
 
   it('deletes the new branch when the pull request cannot be opened', async () => {
-    const { fetch, seen } = host((m, url, b) => (m === 'POST' && url.pathname === `${R}/pulls` ? { status: 422, json: {} } : route(m, url, b)));
+    let written = false;
+    const { fetch, seen } = host((m, url, b) => {
+      if (m === 'POST' && url.pathname === `${R}/git/refs`) written = true;
+      if (m === 'GET' && url.pathname === `${R}/git/ref/heads/gcp-core/change-1` && written) return { json: { object: { sha: 'commit1' } } };
+      if (m === 'GET' && url.pathname === `${R}/pulls`) return { json: [] };
+      return m === 'POST' && url.pathname === `${R}/pulls` ? { status: 422, json: {} } : route(m, url, b);
+    });
     const g = createGithubGitOpsProvider({ token: 'ghp', shadowMode: false, fetch });
     await expect(g.openChangeRequest({ ...input, repository: 'o/iac', mutations: [replaceFileMutation('env/a.json', '{}\n')] })).rejects.toMatchObject({ code: 'UPSTREAM_ERROR' });
     expect(seen.find(x => x.method === 'DELETE')?.url.pathname).toBe(`${R}/git/refs/heads/gcp-core/change-1`);

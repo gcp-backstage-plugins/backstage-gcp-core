@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { GcpCoreError, type GitOpsChangeRequestRef, type PipelineStatus } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { planMutations } from './mutations';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
-import { assertNotMoved, blobVersion, branchExists, expectedVersions, UNVERSIONED, versioned } from './versions';
+import { assertNotMoved, blobVersion, branchExists, builtIn, expectedVersions, UNVERSIONED, versioned } from './versions';
 import { repoPath } from './real';
 
 /** Seed files and shadow mode of the simulated GitOps provider. */
@@ -102,5 +102,5 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       if (change) change.state = 'closed';
     },
   };
-  return provider;
+  return builtIn(provider);
 }

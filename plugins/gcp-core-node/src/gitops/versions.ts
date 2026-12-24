@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
-import type { GitOpsChangeRequestInput } from './types';
+import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
 
 /** The git blob id of a content (what `git hash-object` prints), as both forges report it. */
 export function blobVersion(content: string): string {
@@ -47,6 +47,23 @@ export function versioned(input: GitOpsChangeRequestInput): boolean {
   const expected = input.expectedVersions;
   return expected !== undefined && input.mutations.every(m => Object.prototype.hasOwnProperty.call(expected, m.path));
 }
+
+// The function, not the object: a copy of a built-in that replaces `openChangeRequest` is not one.
+const builtIns = new WeakSet<GcpGitOpsProvider['openChangeRequest']>();
+
+/** Marks a provider of this package as one that honours `expectedVersions`. */
+export function builtIn<P extends GcpGitOpsProvider>(provider: P): P {
+  builtIns.add(provider.openChangeRequest);
+  return provider;
+}
+
+/** A built-in provider, or one of the adopter that says so (`honoursExpectedVersions`). */
+export const honoursVersions = (provider: GcpGitOpsProvider): boolean =>
+  provider.honoursExpectedVersions === true || builtIns.has(provider.openChangeRequest);
+
+/** Why auto-merge is not asked of a provider that may ignore what the request was built from. */
+export const UNCHECKED =
+  'auto-merge not asked: the GitOps provider does not say it honours expectedVersions, so a change merged while it ran may not be noticed';
 
 /** Why auto-merge is not asked for a request that does not say what it was built from. */
 export const UNVERSIONED = 'auto-merge not enabled (expectedVersions does not name every file written)';
