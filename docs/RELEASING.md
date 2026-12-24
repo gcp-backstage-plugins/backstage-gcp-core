@@ -26,7 +26,8 @@ In GitHub: Actions, "Release", run with `dry_run` ticked (the default), from any
 `packages` artifact of the run. The pack check also runs in CI. It refuses a test or fixture file, a file outside the
 allow-list (`dist/`, `README.md`, `LICENSE`, `NOTICE`, `package.json`, the declared configuration schema, and the
 other files and directories `files` names, such as `migrations/`; never `src/`). In those, only JavaScript,
-declarations and data files pass: no dotfile, key, secret, TypeScript source or `test/` directory. It also refuses an
+declarations and data files pass: no dotfile, key, secret or token file, TypeScript source, `test/` or `fixtures/`
+directory. It also refuses an
 unresolved `workspace:` range, a missing entry point and an absolute path.
 
 ## Settings, once

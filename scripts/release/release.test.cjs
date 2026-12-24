@@ -140,12 +140,25 @@ describe('pack check', () => {
     ['credentials data', 'migrations/credentials.json'],
     ['a service account file', 'migrations/service-account.yaml'],
     ['a secrets file', 'migrations/secrets.yml'],
+    ['a test directory in capitals', 'migrations/__Tests__/1.js'],
+    ['a test file in capitals', 'migrations/a.Test.js'],
+    ['a fixtures directory', 'migrations/fixtures/users.sql'],
+    ['a fixture directory in capitals', 'migrations/Fixtures/1.js'],
+    ['a snapshots directory', 'migrations/__snapshots__/a.js'],
+    ['a token file', 'migrations/token.json'],
+    ['a tokens file', 'migrations/api-tokens.yaml'],
     ['a private key under a harmless name', 'migrations/a.sql', '-----BEGIN RSA PRIVATE KEY-----\n'],
     ['a key inside JSON', 'migrations/conf.json', '{"private_key": "x"}'],
   ]) {
     it(`rejects in a declared directory ${title}`, () =>
       assert.ok(declaring(['dist', 'migrations'], { [file]: content }).includes(file), file));
   }
+
+  it('keeps a migration that only talks about tokens or fixtures', () => {
+    for (const file of ['migrations/002_add_tokens.js', 'migrations/003_drop_fixtures.sql']) {
+      assert.equal(declaring(['dist', 'migrations'], { [file]: 'x' }), '', file);
+    }
+  });
 
   it('applies the same rules to a single declared file', () => {
     assert.match(declaring(['.env'], { '.env': 'x' }), /\.env/);

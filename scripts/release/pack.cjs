@@ -50,7 +50,7 @@ function tarEntries(tarball) {
 const integrity = file => `sha512-${crypto.createHash('sha512').update(fs.readFileSync(file)).digest('base64')}`;
 
 const ALLOWED = [/^package\.json$/, /^README\.md$/, /^LICENSE$/, /^NOTICE$/, /^dist\/[\w./-]+\.(js|d\.ts|css|map)$/];
-const TEST_FILE = /(^|\/)(__tests__|__fixtures__|__mocks__|__testUtils__)\/|\.(test|spec|stories)\.|(^|\/)setupTests\./;
+const TEST_FILE = /(^|\/)(__tests__|__fixtures__|__mocks__|__testUtils__)\/|\.(test|spec|stories)\.|(^|\/)setupTests\./i;
 // Directories that only exist on a build machine. The build directory itself is added by the caller.
 const MACHINE_PATHS = ['/home/runner/', '/__w/', '/Users/', 'file:///'];
 /**
@@ -65,14 +65,14 @@ const declaredByFiles = (manifest, file) =>
 
 // What a declared file may be: an allow-list, then the names and contents that are never published.
 const DECLARED_KINDS = /(\.(c?js|mjs|sql|json|ya?ml|md|map|css|svg|png)|\.d\.ts)$/;
-const SECRET_DATA = /(secret|credential|service[-_]?account|private[-_]?key|\.env)[^/]*\.(json|ya?ml|md)$/i;
+const SECRET_DATA = /(secret|credential|token|service[-_]?account|private[-_]?key|\.env)[^/]*\.(json|ya?ml|md)$/i;
 const SECRET_CONTENT = /-----BEGIN [A-Z ]*PRIVATE KEY|"private_key"\s*:/;
 
 /** Why a file that `files` declares must not be published, or undefined. */
 function unfit(file, content) {
   const parts = file.split('/');
   if (parts.some(part => part.startsWith('.'))) return 'dotfile';
-  if (parts.slice(0, -1).some(part => /^tests?$/i.test(part))) return 'test or fixture file';
+  if (parts.slice(0, -1).some(part => /^(tests?|fixtures?|__snapshots__)$/i.test(part))) return 'test or fixture file';
   if (!DECLARED_KINDS.test(file)) return 'unexpected file (only code, declarations and data)';
   if (SECRET_DATA.test(file) || SECRET_CONTENT.test(content.toString('utf8'))) return 'secret or key file';
   return undefined;
