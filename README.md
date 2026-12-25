@@ -51,14 +51,19 @@ gcp-core starts in **shadow mode**: external writes are audited and skipped unti
 
 In the recommended commit:
 
-- **2026-12-25**: a change request is opened only on the files as they were read; a GitOps provider of your own must
-  follow before you upgrade ([#115](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/115)).
+- **2026-12-25**: a change request is opened only on the files as they were read. A GitOps provider of your own that
+  does not declare `honoursExpectedVersions` loses auto-merge only: gcp-core compares the versions itself
+  ([#115](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/115)).
 - **2026-12-24**: optional auto-merge of a change request, per environment, off by default ([#104](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/104), [#111](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/111)).
 - **2026-12-23**: LDAP and Google Workspace directory sources ([#95](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/95), [#96](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/96)).
 - **2026-12-23**: the UI kit is drawn with `@backstage/ui`, a new peer dependency ([#99](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/99)).
+- **2026-12-22**: before you upgrade from 0.1.0, set `gcpCore.shadowMode: false` on a live deployment, else its Google
+  writes stop; an e-mail shared by several catalog users is refused
+  ([upgrade note](changelog.d/71-upgrade-0.2.0.md), [#74](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/74), [#87](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/87)).
 
 Changes and upgrade notes: [CHANGELOG.md](CHANGELOG.md), and until the first release the pending entries of
-[changelog.d/](changelog.d/README.md), some of which are newer than the recommended commit.
+[changelog.d/](changelog.d/README.md). Newer than the recommended commit, so not in it: the entries of
+[#116](changelog.d/116-gitops-branch-and-mode.md) and [#117](changelog.d/117-gitops-honours-flag.md).
 
 ## What it changes, concretely
 
