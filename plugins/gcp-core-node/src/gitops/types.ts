@@ -101,8 +101,9 @@ export interface GcpGitOpsProvider {
    */
   readFileVersion(repository: string, path: string, ref?: string): Promise<GitOpsFileVersion | undefined>;
   /**
-   * The built-in providers never replace a symbolic link: a change of its content is refused (INVALID_REQUEST,
-   * `details.reason: 'symlink'`, `details.paths`), a deletion removes the link only.
+   * The built-in providers never replace a symbolic link nor write through one: a change of its content, or a new file
+   * under a linked directory, is refused (INVALID_REQUEST, `details.reason: 'symlink'`, `details.paths`); a deletion of
+   * the link removes the link only. Shadow mode announces the same refusals.
    */
   openChangeRequest(input: GitOpsChangeRequestInput): Promise<GitOpsChangeResult>;
   getChangeRequestState(ref: GitOpsChangeRequestRef): Promise<'open' | 'merged' | 'closed'>;

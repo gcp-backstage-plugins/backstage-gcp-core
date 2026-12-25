@@ -414,6 +414,24 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
     });
   });
 
+  describe('under a symbolic link to a directory', () => {
+    const DIR_LINK = 'linked';
+    beforeEach(() => repo.symlink('main', DIR_LINK, 'env'));
+    const refusal = { code: 'INVALID_REQUEST', details: { reason: 'symlink', paths: [DIR_LINK] } };
+
+    it.each(['linked/new.txt', 'linked/deeper/new.txt'])('a new file (%s) is refused, nothing written', async path => {
+      const g = setup();
+      await expect(g.provider.openChangeRequest(input([replaceFileMutation(path, 'x\n')]))).rejects.toMatchObject(refusal);
+      expect(writes(g.seen)).toEqual([]);
+    });
+
+    it('a new file under a real directory, deep or not, is written', async () => {
+      const g = setup();
+      await g.provider.openChangeRequest(input([replaceFileMutation('env/a/b/new.txt', 'x\n'), replaceFileMutation('top.txt', 'y\n')]));
+      expect(repo.read(BRANCH, 'env/a/b/new.txt')).toBe('x\n');
+    });
+  });
+
   it('a file without a final newline is changed: it is no link', async () => {
     repo.push('main', { 'env/deep/plain.txt': 'one' });
     const g = setup();
@@ -456,6 +474,88 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
       await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject(left);
     });
   });
+
+  describe.each([
+    ['nothing (broken)', 'gone.txt'],
+    ['a directory', '.'],
+  ])('a symbolic link to %s', (_name, target) => {
+    const LINK = 'env/dangling';
+    beforeEach(() => repo.symlink('main', LINK, target));
+
+    it('can be deleted', async () => {
+      const g = setup();
+      await g.provider.openChangeRequest(input([deleteFileMutation(LINK)]));
+      expect(repo.modeOf(BRANCH, LINK)).toBe('');
+      expect(repo.read(BRANCH, APIS)).toBe(SEED[APIS]);
+    });
+
+    it('is not changed', async () => {
+      const g = setup();
+      await expect(g.provider.openChangeRequest(input([replaceFileMutation(LINK, 'x')]))).rejects.toMatchObject({ details: { reason: 'symlink' } });
+      expect(writes(g.seen)).toEqual([]);
+    });
+  });
+
+  describe('the preview of shadow mode announces the refusals', () => {
+    const preview = (shadowOfProvider: boolean) => {
+      const host = forge.fake(repo);
+      // The service builds the provider with its own shadow mode and wraps it: both ask.
+      const provider = forge.create(host.fetch, true);
+      return { ...host, provider: shadowOfProvider ? provider : shadowGitOpsProvider(provider, { shadowMode: true, logger: mockServices.logger.mock() }) };
+    };
+
+    it.each([
+      ['the built-in provider', true],
+      ['the service', false],
+    ])('a change of a link (%s)', async (_name, direct) => {
+      repo.symlink('main', 'env/link.txt', 'apis.txt');
+      const g = preview(direct);
+      await expect(g.provider.openChangeRequest(input([replaceFileMutation('env/link.txt', 'mine\n')]))).rejects.toMatchObject({ details: { reason: 'symlink' } });
+      expect(writes(g.seen)).toEqual([]);
+    });
+
+    it('an ordinary change is still previewed with its files, and a moved file still refused', async () => {
+      const g = preview(false);
+      await expect(g.provider.openChangeRequest(input([addApi('y')]))).resolves.toMatchObject({ status: 'shadow_skip', files: [{ path: APIS }] });
+      await expect(g.provider.openChangeRequest(input([addApi('y')], { expectedVersions: { [APIS]: null } }))).rejects.toMatchObject({
+        details: { reason: 'file_moved' },
+      });
+      expect(writes(g.seen)).toEqual([]);
+    });
+  });
+
+  if (forge.name === 'GitLab') {
+    const listings = (seen: Array<{ path: string; query: Record<string, string> }>) =>
+      seen.filter(s => s.path.endsWith('/repository/tree')).map(s => `${s.query.path ?? ''}#${s.query.page}`);
+
+    it('lists a directory once, however many of its files are checked', async () => {
+      repo.push('main', { 'env/one.txt': '1', 'env/two.txt': '2' });
+      const g = setup();
+      await g.provider.openChangeRequest(input([replaceFileMutation('env/one.txt', 'a'), replaceFileMutation('env/two.txt', 'b'), replaceFileMutation('env/three.txt', 'c')]));
+      expect(listings(g.seen).sort()).toEqual(['#1', 'env#1']);
+    });
+
+    it('a listing that answers 404 holds no link for a new file, and stops the change of an existing one', async () => {
+      repo.push('main', { 'env/one.txt': '1' });
+      const g = setup();
+      g.state.hook = call => (call.endsWith('/repository/tree') ? { status: 404 } : undefined);
+      await expect(g.provider.openChangeRequest(input([replaceFileMutation('env/one.txt', 'a')]))).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      expect(writes(g.seen)).toEqual([]);
+      await expect(g.provider.openChangeRequest(input([replaceFileMutation('env/new.txt', 'a')]))).resolves.toMatchObject({ status: 'opened' });
+    });
+  }
+
+  if (forge.name === 'GitHub') {
+    it('a deletion through a linked directory is refused', async () => {
+      repo.symlink('main', 'linked', 'env');
+      const g = setup();
+      // The contents API follows the linked directory here.
+      g.state.hook = call =>
+        call.endsWith('/contents/linked/apis.txt') ? { status: 200, json: { type: 'file', encoding: 'base64', content: 'eA==', sha: 'a'.repeat(40) } } : undefined;
+      await expect(g.provider.openChangeRequest(input([deleteFileMutation('linked/apis.txt')]))).rejects.toMatchObject({ details: { reason: 'symlink' } });
+      expect(writes(g.seen)).toEqual([]);
+    });
+  }
 
   if (forge.name === 'GitHub') {
     const truncating = (g: ReturnType<typeof setup>, keep: string[]) => {
@@ -503,9 +603,9 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
       expect(writes(g.seen)).toEqual([]);
     });
 
-    it('files that end with a newline ask for no listing', async () => {
+    it('files that end with a newline, and new files at the root, ask for no listing', async () => {
       const g = setup();
-      await g.provider.openChangeRequest(input([addApi('y'), replaceFileMutation('env/new.txt', 'n')]));
+      await g.provider.openChangeRequest(input([addApi('y'), replaceFileMutation('new.txt', 'n')]));
       expect(g.seen.filter(s => s.path.endsWith('/repository/tree'))).toEqual([]);
     });
   }

@@ -140,6 +140,9 @@ describe('contract: GitOps providers read with a version and plan before writing
     if (m === 'GET' && url.pathname === '/repos/g/r/git/ref/heads/main') return { status: 200, json: { object: { sha: 'h1' } } };
     if (m === 'GET' && url.pathname === '/repos/g/r/contents/main.tf') return { status: 200, json: { type: 'file', content: b64(content), encoding: 'base64' } };
     if (m === 'GET' && url.pathname === '/repos/g/r/commits') return { status: 200, json: [{ sha: 'c1' }] };
+    // The preview of a change reads the mode of the file it changes, so that it announces a symbolic link.
+    if (m === 'GET' && url.pathname === '/repos/g/r/git/commits/h1') return { status: 200, json: { tree: { sha: 't1' } } };
+    if (m === 'GET' && url.pathname === '/repos/g/r/git/trees/t1') return { status: 200, json: { tree: [{ path: 'main.tf', mode: '100644' }] } };
     return undefined;
   };
   const providers: Array<[string, () => GcpGitOpsProvider]> = [

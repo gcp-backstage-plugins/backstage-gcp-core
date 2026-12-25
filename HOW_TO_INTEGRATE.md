@@ -165,9 +165,12 @@ for group reads.
     provider's own write is not seen. A plugin reads the same property on `GcpCoreService.gitops`, where it is always a
     boolean: `false` means auto-merge is not asked, `true` does not by itself mean that it is (see below); absent, with
     an earlier gcp-core-node, it says nothing.
-    **Symbolic links and modes.** The built-in providers never replace a symbolic link: a change of its content is
-    refused (`INVALID_REQUEST`, `details.reason: 'symlink'`), name the file it points to; a deletion removes the link.
-    GitHub keeps the executable bit, and a change is refused when its truncated listing hides the mode of a file.
+    **Symbolic links and modes.** The built-in providers never replace a symbolic link nor write through one: a change
+    of its content, or a new file under a linked directory, is refused (`INVALID_REQUEST`, `details.reason: 'symlink'`,
+    `details.paths` names the link): name the file it points to. A deletion of the link itself removes it, whatever it
+    points to. GitHub keeps the executable bit, and a change is refused when its truncated listing hides the mode of a
+    file. The preview of shadow mode reads the same things and announces the same refusals. On GitLab, a mutation that
+    parses the content (JSON) may fail on a link with its parse error instead; nothing is written there either.
     A copy of `GcpCoreService.gitops` (`{ ...gitops }`) does not carry `honoursExpectedVersions`.
     **Rules on commit messages.** With the built-in providers every commit message ends with a
     `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
