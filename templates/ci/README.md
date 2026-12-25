@@ -2,7 +2,8 @@
 
 gcp-core itself needs no adopter CI job: it reads Google APIs at runtime. The templates here verify the adopter's
 `gcpCore` configuration and Terraform IAM in their own Backstage repository, keyless (Workload Identity Federation
-bound to one protected branch), with actions pinned by SHA. Both GitLab and GitHub are provided (SUITE.md §6).
+bound to one protected branch and to the repository's or project's numeric id), with actions pinned by SHA. Both GitLab
+and GitHub are provided (SUITE.md §6).
 
 - `gitlab/gcp-core-iam.gitlab-ci.yml`: `terraform plan` of `templates/terraform/` on merge requests, `apply` on the
   protected default branch, with GitLab OIDC (`id_tokens`) and a WIF provider.
