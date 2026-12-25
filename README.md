@@ -59,11 +59,11 @@ In the recommended commit:
 - **2026-12-23**: the UI kit is drawn with `@backstage/ui`, a new peer dependency ([#99](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/99)).
 - **2026-12-22**: before you upgrade from 0.1.0, set `gcpCore.shadowMode: false` on a live deployment, else its Google
   writes stop; an e-mail shared by several catalog users is refused
-  ([upgrade note](changelog.d/71-upgrade-0.2.0.md), [#74](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/74), [#87](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/87)).
+  ([upgrade note](CHANGELOG.md), [#74](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/74), [#87](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/87)).
 
-Changes and upgrade notes: [CHANGELOG.md](CHANGELOG.md), and until the first release the pending entries of
-[changelog.d/](changelog.d/README.md). Newer than the recommended commit, so not in it: the entries of
-[#116](changelog.d/116-gitops-branch-and-mode.md) and [#117](changelog.d/117-gitops-honours-flag.md).
+Changes and upgrade notes: [CHANGELOG.md](CHANGELOG.md) (its 0.3.0 section is not on npm yet), and the pending entries
+of [changelog.d/](changelog.d/README.md). Newer than the recommended commit, so not in it: what that section says of
+#101, #116, #117, #120, #125, #126 and #127.
 
 ## What it changes, concretely
 

@@ -2,3 +2,84 @@
 
 The four packages share one version ([docs/RELEASING.md](docs/RELEASING.md)). Before 1.0.0, a new minor version can
 break. Pending entries are in [changelog.d/](changelog.d/README.md).
+
+## 0.3.0 - 2026-12-25
+
+### Breaking changes
+
+- First release on npm of `-common`, `-node`, `-backend` and `-react`. Adopters replace their git pins with a version
+  range (HOW_TO_INTEGRATE.md, "From the git pin to npm"). The entries below also hold what changed since older pins,
+  including pins that already declared 0.2.0.
+- `-react`: the UI kit is drawn with `@backstage/ui`, a new peer dependency (#98). Coming from a pin without it (before
+  the merge of #99): the app adds `@backstage/ui` `^0.20.0` and imports `@backstage/ui/css/styles.css` once
+  (HOW_TO_INTEGRATE.md, "Screens").
+- `-node`: with GitLab GitOps, the preview of shadow mode now reads the target branch and directory listings: give the
+  token the scope `read_api`. With `read_repository` only, `openChangeRequest` fails with `FORBIDDEN` (#125).
+- `-node`: the built-in GitHub and GitLab providers refuse a change of a symbolic link's content, or a new file under a
+  linked directory, which they accepted before: name the file the link points to (#120, #125).
+- `-node`: `openChangeRequest` writes on the commit its files were read at, so a merge landing meanwhile is no longer
+  overwritten. New optional `version` (of `readFileVersion`) and `expectedVersions` (of `openChangeRequest`): a file that
+  moved is refused with `CONFLICT`. **`autoMerge` is now asked only when `expectedVersions` names every file written**;
+  pass the versions read, and honour both in a provider you override (#113).
+- `-node`: a provider you override says `honoursExpectedVersions: true` once it honours them; without it gcp-core checks
+  the versions before calling it, never asks it for auto-merge and warns (#113).
+- `-node`: the commit message of the built-in providers ends with a `Gcp-Core-Request: <id>` line. A branch is deleted
+  after a failure only when it is proven to be the call's own, with no change request; else `details.branchLeft` (#113).
+  A GitLab push rule or a GitHub ruleset that restricts commit messages must accept that last line, otherwise every
+  change request is refused.
+- `-node`: the built-in GitHub and GitLab providers read the target branch to get its commit, so a missing target branch
+  is `NOT_FOUND`; the simulated provider refuses to merge over a file that changed, and an existing branch is a
+  `CONFLICT` (#113).
+- `-node`: since 0.2.0 `gcpCore.shadowMode`, `true` by default even without a `gcpCore` block, also covers the writes
+  of the Google clients (`cloudIdentityGroups` memberships, `serviceUsage` enable and disable), simulated twins
+  excepted. A live plugin keeps failing or skipping these writes until `gcpCore.shadowMode: false`: a plugin that wraps
+  them in its own `shadowWrite()` gets `CONFIG_INVALID`; a direct caller, or a plugin on an older `-node`, sends
+  nothing, gets no error and leaves a warning in the backend log (#74). On a live deployment, set it to `false` when
+  the plugin's own shadow mode is off, and move gcp-core and the plugins together.
+- `-node`: since 0.2.0 an e-mail carried by more than one catalog `User` entity is refused: the identity resolver
+  answers `UNAUTHENTICATED` to the sign-in that has it, and the `catalog` directory finds nobody for it (#87). Give each
+  `User` entity its own address.
+
+### Added and changed
+
+- `-node`: new directory sources `ldap` and `google-workspace` (`gcpCore.directory.mode`) (#90, #91).
+- `-react`: new `RequiredSelect` (a `Select` of `@backstage/ui` that stops its form while nothing is chosen) and
+  `BreakableText` (breaks a long name or address after `.`, `@` or `-`) (#101).
+- `-react`: `StatusChip` takes `wrap`; a label of more than 32 characters now wraps by default (#101).
+- `-react`: `AuditLogTable` shows local date and time with its zone, and the UTC time under it, instead of the ISO string;
+  `KpiTile` writes its figure smaller, above all on a phone; the error of `CsvExportButton` has its own background
+  (#101).
+- `templates/frontend-wiring.tsx` imports the style sheet of `@backstage/ui` (#101).
+- `-react`: `KpiTile` with a `status` says it to a screen reader; `ShadowModeBadge` is a button that shows its
+  explanation on a tap or a key press, instead of a tooltip only (#101).
+- `-node`: `GcpCoreService.gitops.honoursExpectedVersions` is a boolean, so that a plugin knows when auto-merge is not
+  asked because the provider does not honour `expectedVersions` (#117).
+- `-node`: the Cloud Identity groups client offers `lookupMember(group, account)`, the look-up of one direct membership:
+  `member`, `absent` or `unknown` with its reason, `unknown` on a doubt (expired membership, group larger than one page). The built-in clients have it; it is
+  optional on the interface, so a client of the adopter keeps compiling (#127).
+- `-node`, `-common`: optional auto-merge on `openChangeRequest` (`autoMerge` with `environment`), allowed per
+  environment by the new setting `gcpCore.gitops.autoMerge.environments`, off by default (#89).
+
+### Fixed
+
+- `-node`, `-common`: the auto-merge outcome says only what is known, with the values `unknown`, `already_set` and
+  `already_merged`; code that switches on `autoMerge` must handle them (#110).
+- `-node`: `details.branchLeft` no longer names a branch whose deletion was done but not answered (#116).
+- `-node`: the built-in GitHub provider keeps the executable bit of a file it changes; it reads the Git trees of the
+  base commit for it (#116).
+- `-node`: the built-in GitHub and GitLab providers no longer replace a symbolic link: a change of its content fails
+  with `INVALID_REQUEST` (`details.reason: 'symlink'`). GitHub used to write a regular file instead of the link; GitLab
+  made the link point to the new content. GitLab lists the directory of a changed file only when its content ends with
+  no newline (#120).
+- `-node`: the built-in GitHub provider refuses a change when GitHub truncates the listing that holds the file, instead
+  of dropping its executable bit (#120).
+- `-node`: `details.branchLeft` is also given when the target branch cannot be read any more: a 404 on the new branch
+  then proves nothing (#120).
+- `-node`: `honoursExpectedVersions` of `GcpCoreService.gitops` is no longer copied by `{ ...service.gitops }` (#120).
+- `-node`: the built-in providers also refuse a new file under a linked directory, and GitHub deletes a link to a
+  directory or to nothing instead of refusing. GitHub now reads the trees on the way of a new or deleted file in a
+  directory; GitLab lists them for a new one (#125).
+- `-node`: the shadow preview of a built-in provider announces these refusals. It now reads the head of the target branch
+  (and, on GitHub, the commit and its trees for a file that is changed, or is in a directory) (#125).
+- `-node`: GitLab lists a directory once per change request, not once per file (#125).
+- `-react`: `KpiTile` with a `status` shows it in words ("Status: Amber"), not by the colour of its accent alone (#126).
