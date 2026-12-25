@@ -129,17 +129,38 @@ async function planAt(input: GitOpsChangeRequestInput, read: (path: string) => P
   return planMutations(input.mutations, async path => (await cached(path))?.content);
 }
 
+/** A change never replaces a symbolic link (git mode 120000): the link would be lost, or point to nowhere. */
+const symlinkRefused = (path: string, repository: string) =>
+  new GcpCoreError(
+    'INVALID_REQUEST',
+    `${path} is a symbolic link in ${repository}: it is not changed, nothing was written; change the file it points to`,
+    { reason: 'symlink', paths: [path] },
+  );
+
+/** The mode of a changed file cannot be checked, so it may be a symbolic link or an executable: nothing is written. */
+const modeUnknown = (path: string, why: string) => new GcpCoreError('UPSTREAM_ERROR', `${path}: ${why}, so its mode cannot be checked; nothing was written`);
+
 /** The branch this call tried to create, and what can be learnt about it after a failure. */
 interface NewBranch {
   name: string;
   repository: string;
   /** `ours`: its head is the very commit this call made (it carries the call's mark). Throws NOT_FOUND when absent. */
   look: () => Promise<'ours' | 'other'>;
+  /** Reads the target branch: what tells an absent branch from a lost access, both answered 404. */
+  readBase: () => Promise<unknown>;
   hasChangeRequest: () => Promise<boolean>;
   delete: () => Promise<unknown>;
 }
 
-const lookAt = (branch: NewBranch) => branch.look().catch(err => (notFound(err) ? ('absent' as const) : ('unknown' as const)));
+/** `absent` only when the target branch can still be read: a forge also answers 404 once the access is lost. */
+const lookAt = (branch: NewBranch) =>
+  branch.look().catch(async err => {
+    if (!notFound(err)) return 'unknown' as const;
+    return branch.readBase().then(
+      () => 'absent' as const,
+      () => 'unknown' as const,
+    );
+  });
 
 /** The original error, saying that the branch stays (`details.branchLeft`). */
 function leftBehind(err: unknown, branch: NewBranch): GcpCoreError {
@@ -267,6 +288,20 @@ export function createGitlabGitOpsProvider(
     };
   };
 
+  /** The mode of an existing file, from the listing of its directory, page by page. */
+  const gitlabMode = async (repo: string, ref: string, path: string): Promise<string> => {
+    const slash = path.lastIndexOf('/');
+    for (let page = 1; page <= 100; page++) {
+      const entries = await req<Array<{ name?: string; mode?: string }>>(`${project(repo)}/repository/tree`, 'repository.tree', {
+        query: { ref, ...(slash < 0 ? {} : { path: path.slice(0, slash) }), per_page: 100, page },
+      });
+      const found = entries.find(e => e.name === path.slice(slash + 1));
+      if (found?.mode) return found.mode;
+      if (entries.length < 100) break;
+    }
+    throw modeUnknown(path, 'GitLab did not list it in its directory');
+  };
+
   const mr = (ref: GitOpsChangeRequestRef) =>
     req<{ state?: string; head_pipeline?: { status?: string; web_url?: string } | null }>(
       `${project(ref.repository)}/merge_requests/${encodeURIComponent(ref.id)}`,
@@ -352,10 +387,19 @@ export function createGitlabGitOpsProvider(
       if (options.shadowMode !== false) return { status: 'shadow_skip', files };
       const branch = branchName(input.branch);
       if (await orUndefined(req(branchUrl(branch), 'branches.get'))) throw branchExists(branch, input.repository);
+      // An `update` action keeps the mode of the entry (Gitaly, internal/gitaly/service/operations/commit_files.go,
+      // `applyAction`): on a symbolic link, the new content would become the path it points to. The files API serves a
+      // link as that path, which ends with no newline: only such a content has its directory listed
+      // (https://docs.gitlab.com/api/repositories/#list-all-repository-trees-in-a-project, `mode`).
+      for (const f of files) {
+        if (f.after === null || f.before === undefined || f.before.endsWith('\n') || f.before.length > 4096) continue;
+        if ((await gitlabMode(input.repository, head, f.path)) === '120000') throw symlinkRefused(f.path, input.repository);
+      }
       const mark = callMark();
       const newBranch: NewBranch = {
         name: branch,
         repository: input.repository,
+        readBase: () => req(branchUrl(base), 'branches.get'),
         look: async () => {
           const c = (await req<Branch>(branchUrl(branch), 'branches.get')).commit;
           return c?.parent_ids?.length === 1 && c.parent_ids[0] === head && c.message?.includes(mark) ? 'ours' : 'other';
@@ -589,10 +633,10 @@ export function createGithubGitOpsProvider(
       const branch = branchName(input.branch);
       if (await orUndefined(req(`${repo}/git/ref/heads/${branch}`, 'git.refs.get'))) throw branchExists(branch, input.repository);
       const baseCommit = await req<{ tree?: { sha?: string } }>(`${repo}/git/commits/${baseSha}`, 'git.commits.get');
-      // A tree entry says its mode, and the contents API gives none: it is read from the trees of the base commit, one
-      // level at a time (https://docs.github.com/en/rest/git/trees#get-a-tree). Only the executable bit is kept: any
-      // other entry is written as a regular file, as a new one is.
-      type Entries = { tree?: Array<{ path?: string; mode?: string; sha?: string }> };
+      // A tree entry says its mode, and the contents API gives none (it even answers a symbolic link to a file with that
+      // file): it is read from the trees of the base commit, one level at a time
+      // (https://docs.github.com/en/rest/git/trees#get-a-tree). The executable bit is kept and a link is refused.
+      type Entries = { tree?: Array<{ path?: string; mode?: string; sha?: string }>; truncated?: boolean };
       const listings = new Map<string, Promise<Entries>>();
       const listing = (sha: string) => {
         let hit = listings.get(sha);
@@ -601,8 +645,14 @@ export function createGithubGitOpsProvider(
       };
       const modeOf = async (path: string) => {
         let entry: { mode?: string; sha?: string } | undefined = { sha: baseCommit.tree?.sha };
+        let walked = '';
         for (const name of path.split('/')) {
-          entry = entry?.sha ? (await listing(entry.sha)).tree?.find(e => e.path === name) : undefined;
+          if (!entry?.sha) break;
+          const read: Entries = await listing(entry.sha);
+          entry = read.tree?.find(e => e.path === name);
+          walked = walked ? `${walked}/${name}` : name;
+          if (!entry && read.truncated) throw modeUnknown(path, 'GitHub truncated the listing of its directory');
+          if (entry?.mode === '120000') throw symlinkRefused(walked, input.repository);
         }
         return entry?.mode === '100755' ? '100755' : '100644';
       };
@@ -625,6 +675,7 @@ export function createGithubGitOpsProvider(
       const newBranch: NewBranch = {
         name: branch,
         repository: input.repository,
+        readBase: () => headOf(base),
         // The mark is part of the commit, so no other call makes a commit of the same id.
         look: async () => ((await headOf(branch)) === commit.sha && commit.sha ? 'ours' : 'other'),
         // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests (`head` is `owner:branch`).

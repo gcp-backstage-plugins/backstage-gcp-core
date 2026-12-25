@@ -88,7 +88,8 @@ export interface GcpGitOpsProvider {
    *
    * On `GcpCoreService.gitops` it is always a boolean, `true` for a built-in provider too: a plugin reads `false` as
    * "auto-merge is not asked". `true` does not say that it will be: the other conditions of `autoMerge` still hold. An
-   * absent value there (an earlier gcp-core-node) says nothing: do not announce an auto-merge from it.
+   * absent value there (an earlier gcp-core-node) says nothing: do not announce an auto-merge from it. It is not
+   * enumerable there, so a copy (`{ ...service.gitops }`) does not carry it: read it on the service's provider.
    */
   readonly honoursExpectedVersions?: boolean;
   /** File content at `ref` (default branch when omitted), undefined when absent. */
@@ -99,6 +100,10 @@ export interface GcpGitOpsProvider {
    * `GET /repos/{owner}/{repo}/commits?path=…&sha=…`.
    */
   readFileVersion(repository: string, path: string, ref?: string): Promise<GitOpsFileVersion | undefined>;
+  /**
+   * The built-in providers never replace a symbolic link: a change of its content is refused (INVALID_REQUEST,
+   * `details.reason: 'symlink'`, `details.paths`), a deletion removes the link only.
+   */
   openChangeRequest(input: GitOpsChangeRequestInput): Promise<GitOpsChangeResult>;
   getChangeRequestState(ref: GitOpsChangeRequestRef): Promise<'open' | 'merged' | 'closed'>;
   getPipelineStatus(ref: GitOpsChangeRequestRef): Promise<PipelineStatus>;

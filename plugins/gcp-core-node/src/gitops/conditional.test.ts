@@ -1,7 +1,7 @@
 import { mockServices } from '@backstage/backend-test-utils';
 import { shadowGitOpsProvider } from '../service/shadowProviders';
 import { createGitRepo, fakeGithub, fakeGitlab, GITHUB_REPO, GITLAB_PROJECT, GitRepo } from './forge.testUtils';
-import { replaceFileMutation } from './mutations';
+import { deleteFileMutation, replaceFileMutation } from './mutations';
 import { createGithubGitOpsProvider, createGitlabGitOpsProvider } from './real';
 import { createSimulatedGitOpsProvider } from './simulated';
 import type { FileMutation, GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
@@ -391,6 +391,125 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
     expect(repo.read(tip, APIS)).toBe(repo.read(parent, APIS)!.replace('compute\n', 'compute\nbigquery\n'));
   });
 
+  describe('a symbolic link', () => {
+    const LINK = 'env/link.txt';
+    beforeEach(() => repo.symlink('main', LINK, 'apis.txt'));
+
+    it('is never changed: nothing is written and the error names it', async () => {
+      const g = setup();
+      await expect(g.provider.openChangeRequest(input([addApi('y'), replaceFileMutation(LINK, 'mine\n')]))).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+        message: expect.stringContaining(`${LINK} is a symbolic link`),
+        details: { reason: 'symlink', paths: [LINK] },
+      });
+      expect(writes(g.seen)).toEqual([]);
+      expect(repo.modeOf('main', LINK)).toBe('120000');
+    });
+
+    it('can be deleted: the file it points to stays', async () => {
+      const g = setup();
+      await g.provider.openChangeRequest(input([deleteFileMutation(LINK)]));
+      expect(repo.read(BRANCH, LINK)).toBeUndefined();
+      expect(repo.read(BRANCH, APIS)).toBe(SEED[APIS]);
+    });
+  });
+
+  it('a file without a final newline is changed: it is no link', async () => {
+    repo.push('main', { 'env/deep/plain.txt': 'one' });
+    const g = setup();
+    await g.provider.openChangeRequest(input([replaceFileMutation('env/deep/plain.txt', 'two')]));
+    expect(repo.read(BRANCH, 'env/deep/plain.txt')).toBe('two');
+    expect(repo.modeOf(BRANCH, 'env/deep/plain.txt')).toBe('100644');
+  });
+
+  it('a listing that cannot be read: nothing is written', async () => {
+    repo.push('main', { 'env/plain.txt': 'one' });
+    const g = setup();
+    let listed = 0;
+    g.state.hook = call => (/^GET .*(repository\/tree|git\/trees\/)/.test(call) && ++listed ? { status: 503 } : undefined);
+    await expect(g.provider.openChangeRequest(input([replaceFileMutation('env/plain.txt', 'two')]))).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+    expect(listed).toBeGreaterThan(0);
+    expect(writes(g.seen)).toEqual([]);
+  });
+
+  describe('once access to the repository is lost, a branch is not said to be gone', () => {
+    const left = { details: { branchLeft: BRANCH }, message: expect.stringContaining(`branch ${BRANCH} was left`) };
+    /** From `from` on, every read answers 404, as a forge does to a token that lost its access. */
+    const losing = (from: (call: string) => boolean, broken: (call: string) => 'lose' | { status: number }) => {
+      let lost = false;
+      return (call: string) => {
+        if (from(call)) {
+          lost = true;
+          return broken(call);
+        }
+        return lost ? { status: 404 } : undefined;
+      };
+    };
+
+    it.each([
+      ['the deletion', (call: string) => call.startsWith('DELETE')],
+      ['the branch write', (call: string) => call === forge.write],
+    ])('lost at %s', async (_name, at) => {
+      const g = setup();
+      const then = losing(at, () => 'lose');
+      g.state.hook = call => (call === forge.open ? { status: 422 } : then(call));
+      await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject(left);
+    });
+  });
+
+  if (forge.name === 'GitHub') {
+    const truncating = (g: ReturnType<typeof setup>, keep: string[]) => {
+      g.state.hook = call => {
+        const sha = /^GET .*\/git\/trees\/([0-9a-f]{40})$/.exec(call)?.[1];
+        if (!sha) return undefined;
+        const tree = repo.git(['ls-tree', sha]).trim().split('\n').map(line => {
+          const [mode, type, id, name] = line.split(/\s+/);
+          return { path: name, mode, type, sha: id };
+        });
+        return { status: 200, json: { sha, tree: tree.filter(e => keep.includes(e.path)), truncated: true } };
+      };
+    };
+
+    it('a truncated listing that lacks the file: refused, its mode is not guessed', async () => {
+      repo.push('main', { 'bin/run.sh': 'echo a\n' });
+      repo.makeExecutable('main', 'bin/run.sh');
+      const g = setup();
+      truncating(g, ['bin']);
+      await expect(g.provider.openChangeRequest(input([replaceFileMutation('bin/run.sh', 'echo b\n')]))).rejects.toMatchObject({
+        code: 'UPSTREAM_ERROR',
+        message: expect.stringContaining('truncated'),
+      });
+      expect(writes(g.seen)).toEqual([]);
+    });
+
+    it('a truncated listing that holds the file is used; a new file needs none', async () => {
+      repo.push('main', { 'bin/run.sh': 'echo a\n' });
+      repo.makeExecutable('main', 'bin/run.sh');
+      const g = setup();
+      truncating(g, ['bin', 'run.sh']);
+      await g.provider.openChangeRequest(input([replaceFileMutation('bin/run.sh', 'echo b\n'), replaceFileMutation('bin/new.sh', 'echo\n')]));
+      expect(repo.modeOf(BRANCH, 'bin/run.sh')).toBe('100755');
+    });
+  }
+
+  if (forge.name === 'GitLab') {
+    it('a link listed after the first page of its directory is found', async () => {
+      repo.push('main', Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`env/many/${String(i).padStart(3, '0')}.txt`, 'x\n'])));
+      repo.symlink('main', 'env/many/zzz.txt', '000.txt');
+      const g = setup();
+      await expect(g.provider.openChangeRequest(input([replaceFileMutation('env/many/zzz.txt', 'mine\n')]))).rejects.toMatchObject({
+        details: { reason: 'symlink' },
+      });
+      expect(writes(g.seen)).toEqual([]);
+    });
+
+    it('files that end with a newline ask for no listing', async () => {
+      const g = setup();
+      await g.provider.openChangeRequest(input([addApi('y'), replaceFileMutation('env/new.txt', 'n')]));
+      expect(g.seen.filter(s => s.path.endsWith('/repository/tree'))).toEqual([]);
+    });
+  }
+
   // GitHub only: each tree entry this provider writes says its mode; GitLab's commit actions take none from it.
   if (forge.name === 'GitHub') {
     it('a file keeps its executable bit, others and new files are not executable', async () => {
@@ -479,6 +598,16 @@ describe('the shadow boundary', () => {
   const wrap = (provider: GcpGitOpsProvider, shadowMode: boolean) =>
     shadowGitOpsProvider(provider, { shadowMode, logger: mockServices.logger.mock(), autoMergeEnvironments: ['dev'] });
   const seeded = () => createSimulatedGitOpsProvider({ files: { 'o/iac': { ...SEED } } });
+
+  // A plugin or an adopter that copies the service's provider and replaces its write must not take the flag with it.
+  it('a copy of the wrapped provider does not carry honoursExpectedVersions', async () => {
+    const wrapped = wrap(seeded(), false);
+    expect(wrapped.honoursExpectedVersions).toBe(true);
+    const own = jest.fn(async () => ({ status: 'no_change' as const, files: [] }));
+    const copy: GcpGitOpsProvider = { ...wrapped, openChangeRequest: own };
+    expect(copy.honoursExpectedVersions).toBeUndefined();
+    expect(wrap(copy, false).honoursExpectedVersions).toBe(false);
+  });
 
   it('refuses a value that names no version before a provider of the adopter sees it', async () => {
     const openChangeRequest = jest.fn();

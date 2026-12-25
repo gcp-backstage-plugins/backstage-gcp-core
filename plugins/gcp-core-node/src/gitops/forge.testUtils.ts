@@ -5,7 +5,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import type { FetchLike } from '../auth/http';
 
 export type FileChanges = Record<string, string | null>;
@@ -66,11 +66,16 @@ export function createGitRepo(files: Record<string, string>) {
     resolve,
     setBranch,
     blobOf,
-    modeOf: (ref: string, path: string) => git(['ls-tree', resolve(ref)!, '--', path]).split(' ')[0],
+    modeOf: (ref: string, path: string) => git(['ls-tree', resolve(ref) ?? ref, '--', path]).split(' ')[0],
     /** Somebody else's merge that makes a file executable. */
     makeExecutable(branch: string, path: string) {
       const head = resolve(branch)!;
       setBranch(branch, commitTree(writeTree(head, { [path]: repo.read(head, path)! }, { [path]: '100755' }), [head], 'mode'));
+    },
+    /** Somebody else's merge that makes `path` a symbolic link to `target` (git mode 120000). */
+    symlink(branch: string, path: string, target: string) {
+      const head = resolve(branch)!;
+      setBranch(branch, commitTree(writeTree(head, { [path]: target }, { [path]: '120000' }), [head], 'link'));
     },
     deleteBranch: (branch: string) => void git(['update-ref', '-d', `refs/heads/${branch}`]),
     branches: () => git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']).trim().split('\n').sort(),
@@ -144,9 +149,22 @@ export function fakeGitlab(repo: GitRepo) {
     if (method === 'GET' && path.startsWith(`${P}/repository/files/`)) {
       const file = decodeURIComponent(path.slice(`${P}/repository/files/`.length));
       const ref = url.searchParams.get('ref')!;
+      // A symbolic link is served as its own blob: the path it points to.
       const content = repo.read(ref, file);
       if (content === undefined) return { status: 404 };
       return { json: { content: b64(content), encoding: 'base64', blob_id: repo.blobOf(ref, file), last_commit_id: lastCommit(repo, ref, file) } };
+    }
+    // https://docs.gitlab.com/api/repositories/#list-all-repository-trees-in-a-project, one level, paged.
+    if (call === `GET ${P}/repository/tree`) {
+      const dir = url.searchParams.get('path');
+      const sha = repo.resolve(url.searchParams.get('ref')!)!;
+      const size = Number(url.searchParams.get('per_page') ?? 20);
+      const from = (Number(url.searchParams.get('page') ?? 1) - 1) * size;
+      const entries = repo.git(['ls-tree', dir ? `${sha}:${dir}` : sha]).trim().split('\n').map(line => {
+        const [mode, type, id, name] = line.split(/\s+/);
+        return { id, name, type, mode, path: dir ? `${dir}/${name}` : name };
+      });
+      return { json: entries.slice(from, from + size) };
     }
     if (path.startsWith(`${P}/repository/branches/`)) {
       const branch = decodeURIComponent(path.slice(`${P}/repository/branches/`.length));
@@ -191,8 +209,10 @@ export function fakeGithub(repo: GitRepo) {
     if (method === 'GET' && path.startsWith(`${R}/contents/`)) {
       const file = decodeURIComponent(path.slice(`${R}/contents/`.length));
       const ref = url.searchParams.get('ref')!;
-      const content = repo.read(ref, file);
+      let content = repo.read(ref, file);
       if (content === undefined) return { status: 404 };
+      // A symbolic link to a file is answered with that file (https://docs.github.com/en/rest/repos/contents).
+      if (repo.modeOf(ref, file) === '120000') content = repo.read(ref, posix.join(posix.dirname(file), content)) ?? content;
       return { json: { type: 'file', content: b64(content), encoding: 'base64', sha: repo.blobOf(ref, file) } };
     }
     if (call === `GET ${R}/commits`) return { json: [{ sha: lastCommit(repo, url.searchParams.get('sha')!, url.searchParams.get('path')!) }] };
