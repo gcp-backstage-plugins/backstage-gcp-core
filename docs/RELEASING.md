@@ -293,7 +293,10 @@ A publication cannot be undone.
     node scripts/release/first.cjs trust
     ```
 
-    You must see all four names after `Trusted publisher recorded for:`. On npmjs.com instead: package, Settings,
+    You must see all four names after `Trusted publisher recorded for:`. A name there was listed by npm, or noted by
+    you: **listed does not mean still valid**, since npm may still list one that has expired (2 days without a
+    publication). Do step 11 in the same sitting; if more than 2 days passed, see
+    [A trusted publisher that is wrong or expired](#a-trusted-publisher-that-is-wrong-or-expired). On npmjs.com instead: package, Settings,
     Trusted publishing, GitHub Actions; organization `gcp-backstage-plugins`, repository `backstage-gcp-core`, workflow
     `release.yml`, environment `npm-publish`, and allow `npm publish` (the website only allows staged publishing by
     default), then `node scripts/release/first.cjs trusted` with the name of the package, then the block above, which
@@ -329,8 +332,10 @@ A publication cannot be undone.
     node scripts/release/first.cjs show
     ```
 
-    Each package must show the real version, `"latest"` naming it, and `trusted publisher: configured (npm)` (or npm's
-    own list, to read, when npm asks for 2FA to give it). Its page on npmjs.com shows the provenance. If you took the
+    Each package must show the real version, `"latest"` naming it, and `trusted publisher: listed by npm` (or npm's
+    own list, to read, when npm asks for 2FA to give it). **Listed does not mean still valid**: a publication through
+    the workflow is what proves it. If one is refused, see
+    [A trusted publisher that is wrong or expired](#a-trusted-publisher-that-is-wrong-or-expired). Its page on npmjs.com shows the provenance. If you took the
     bootstrap way, even for one package, retire its versions:
 
     ```bash
