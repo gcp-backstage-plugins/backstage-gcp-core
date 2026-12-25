@@ -20,13 +20,14 @@ export function KpiTile(props: { label: string; value: ReactNode; hint?: ReactNo
         borderLeft: `4px solid ${cssVar('kpi-accent', accent)}`,
         width: 'auto',
         minWidth: 160,
+        maxWidth: '100%',
       }}
     >
       <CardBody>
         <Text as="div" variant="body-small">
           {props.label}
         </Text>
-        <Text as="div" variant="title-large">
+        <Text as="div" variant={{ initial: 'title-small', sm: 'title-medium' }} style={{ overflowWrap: 'anywhere' }}>
           {props.value}
         </Text>
         {props.hint && (

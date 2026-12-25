@@ -13,3 +13,5 @@ export { PeriodSelector, DEFAULT_PERIODS, type Period } from './components/Perio
 export { CsvExportButton } from './components/CsvExportButton';
 export { AuditLogTable } from './components/AuditLogTable';
 export { ProjectPicker } from './components/ProjectPicker';
+export { BreakableText } from './components/BreakableText';
+export { RequiredSelect } from './components/RequiredSelect';
