@@ -295,7 +295,11 @@ describe('integrations (LOT-003)', () => {
     const forge = { default_branch: 'main', object: { sha: 's1' }, tree: { sha: 't1' }, sha: 's2', commit: { id: 's1' }, id: 'c1', number: 1, iid: 1, html_url: 'https://forge.example.com/1', web_url: 'https://forge.example.com/1' };
     const fetch = async (url: string | URL, init?: { method?: string; body?: unknown }) => {
       bodies.push(String(init?.body ?? ''));
-      const read = (init?.method ?? 'GET') === 'GET' && /\/(?:contents|repository\/files)\/|\/(?:branches|heads)\/new$/.test(String(url));
+      // The listing of a tree, asked for to see what stands at a new path.
+      if (String(url).includes('/git/trees/') && (init?.method ?? 'GET') === 'GET') {
+        return new Response('{"tree":[]}', { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      const read = (init?.method ?? 'GET') === 'GET' && /\/(?:contents|repository\/files)\/|\/repository\/tree\?|\/(?:branches|heads)\/new$/.test(String(url));
       return new Response(read ? '{}' : JSON.stringify(forge), { status: read ? 404 : 201, headers: { 'content-type': 'application/json' } });
     };
     const core = createGcpCoreService({

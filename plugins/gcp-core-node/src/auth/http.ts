@@ -149,7 +149,10 @@ export function createGcpHttpClient(options: GcpHttpClientOptions): GcpHttpClien
         await sleep(base * 2 ** (attempt - 1));
         continue;
       }
-      const details = { target: req.target, operation: req.operation, status: res.status };
+      // A forge can answer a rate limit with 403: GitHub says so in the headers
+      // (https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit).
+      const limited = res.status === 403 && (!!res.headers?.get('retry-after') || res.headers?.get('x-ratelimit-remaining') === '0');
+      const details = { target: req.target, operation: req.operation, status: res.status, ...(limited ? { rateLimited: true } : {}) };
       if (res.status === 404) throw new GcpCoreError('NOT_FOUND', `${req.target} ${req.operation}: not found`, details);
       if (res.status === 401 || res.status === 403) {
         throw new GcpCoreError('FORBIDDEN', `${req.target} ${req.operation}: permission denied`, details);

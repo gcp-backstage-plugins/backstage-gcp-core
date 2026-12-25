@@ -3,6 +3,9 @@
 The four packages share one version ([docs/RELEASING.md](docs/RELEASING.md)). Before 1.0.0, a new minor version can
 break. Pending entries are in [changelog.d/](changelog.d/README.md).
 
+Until the first release, gcp-core and the plugins of the suite move together: they pin one commit of gcp-core,
+[the recommended one](README.md#install).
+
 ## 0.3.0 - 2026-12-25
 
 ### Breaking changes
@@ -14,9 +17,21 @@ break. Pending entries are in [changelog.d/](changelog.d/README.md).
   the merge of #99): the app adds `@backstage/ui` `^0.20.0` and imports `@backstage/ui/css/styles.css` once
   (HOW_TO_INTEGRATE.md, "Screens").
 - `-node`: with GitLab GitOps, the preview of shadow mode now reads the target branch and directory listings: give the
-  token the scope `read_api`. With `read_repository` only, `openChangeRequest` fails with `FORBIDDEN` (#125).
-- `-node`: the built-in GitHub and GitLab providers refuse a change of a symbolic link's content, or a new file under a
-  linked directory, which they accepted before: name the file the link points to (#120, #125).
+  token the scope `read_api`. With `read_repository` only, `openChangeRequest` fails with `FORBIDDEN` (#125). With
+  GitHub, the token needs the repository permission **Contents: read** (and **Metadata: read**).
+- `-node`: the built-in GitHub and GitLab providers refuse a change of a symbolic link's content
+  (`details.reason: 'symlink'`) and anything under a linked directory (`'linked_directory'`): name the file or directory
+  the link points to. Code that matched `symlink` for a linked directory, from a pin that already refused it, matches
+  `linked_directory` now (#120, #125, #133).
+- `-node`: a change of a directory or a submodule, or of a path below a file or a submodule, is refused (`not_a_file`)
+  on both forges, deletions included; before, GitLab could overwrite a directory or a submodule with a new file. Two new
+  files of which one must be a directory for the other are refused too (#133).
+- `-node`: in shadow mode, `openChangeRequest` of a built-in provider now refuses everything a live call would, a branch
+  that exists and an invalid requester or branch name included, where it answered `shadow_skip`: handle these errors in
+  shadow mode too (#133).
+- `-node`: a plugin that rebuilds the provider object (`{ ...service.gitops }` or its own literal) forwards
+  `previewChangeRequest` and `honoursExpectedVersions`, which a copy does not carry, and only if it does not replace
+  `openChangeRequest` (#133).
 - `-node`: `openChangeRequest` writes on the commit its files were read at, so a merge landing meanwhile is no longer
   overwritten. New optional `version` (of `readFileVersion`) and `expectedVersions` (of `openChangeRequest`): a file that
   moved is refused with `CONFLICT`. **`autoMerge` is now asked only when `expectedVersions` names every file written**;
@@ -54,6 +69,19 @@ break. Pending entries are in [changelog.d/](changelog.d/README.md).
   explanation on a tap or a key press, instead of a tooltip only (#101).
 - `-node`: `GcpCoreService.gitops.honoursExpectedVersions` is a boolean, so that a plugin knows when auto-merge is not
   asked because the provider does not honour `expectedVersions` (#117).
+- `-node`: `previewChangeRequest(input)` on the GitOps providers and `GcpCoreService.gitops`: what
+  `openChangeRequest` would do or refuse, from reads alone, the same whatever the shadow switches. Optional: a provider
+  of the adopter may have none, and it is never made up from `openChangeRequest` (#133).
+- `-node`, `-common`: every refusal has a typed reason (`GitOpsRefusalReason`), on the errors of `openChangeRequest`
+  too. A value that a mutation throws is thrown as it is, with `details.reason: 'mutation_failed'` added when it had
+  none (#133).
+- `-node`: GitLab checks a new file with one call per directory level and one entry per listing, instead of paging
+  through its parents (#130).
+- `-node`: a branch named like a part of the new one (`a` for `a/b`), or below it, is told as `branch_exists` before
+  any write (#133).
+- `-node`: a GitLab submodule, which its files API serves as an empty file, is refused (`not_a_file`); the simulator
+  refuses a directory and a path below a file (#133).
+- `-node`: a 403 that GitHub marks as a rate limit carries `details.rateLimited` (#133).
 - `-node`: the Cloud Identity groups client offers `lookupMember(group, account)`, the look-up of one direct membership:
   `member`, `absent` or `unknown` with its reason, `unknown` on a doubt (expired membership, group larger than one page). The built-in clients have it; it is
   optional on the interface, so a client of the adopter keeps compiling (#127).
