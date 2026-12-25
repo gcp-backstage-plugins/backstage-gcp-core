@@ -91,24 +91,12 @@ export function createGitlabReads(options: { get: ReadOnlyGet; api: string; defa
   };
 
   /**
-   * Refuses a change of a path where the files API found no file and none can be made: a directory, a submodule, a
-   * path below a link, a file or a submodule. GitLab would overwrite a directory or a submodule with the new file.
-   * One call per level and one entry per listing, whatever the size of the directories (#130). A submodule shows in the
-   * listing of its parent only: that is paged through only for a path the history knows
-   * (https://docs.gitlab.com/api/commits/#list-repository-commits, `path`), as a new path cannot be one.
+   * Refuses a change of a path where the files API found no file and none can be made: a directory (GitLab would
+   * overwrite it with the new file), or a path below a link, a file or a submodule. The files API has every blob and
+   * every submodule, so a path it does not have is a directory or nothing. One call per level and one entry per listing,
+   * whatever the size of the directories (#130); a directory is paged through only to say what stands on the way.
    */
   const refuseAbsent = (repo: string, ref: string, tree: ReturnType<typeof treeOf>) => async (path: string) => {
-    const known = async (at: string) => {
-      const commits = await orUndefined(get<unknown[]>(`${project(repo)}/repository/commits`, 'commits.list', { ref_name: ref, path: at, per_page: 1 }));
-      return Array.isArray(commits) && commits.length > 0;
-    };
-    const isSubmodule = async (at: string) => {
-      if (!(await known(at))) return false;
-      // Its directory can be gone too.
-      const mode = (await orUndefined(tree.entryOf(at, 1000)))?.mode;
-      if (mode === '120000') throw symlinkRefused(at, repo);
-      return mode === '160000';
-    };
     const names = path.split('/');
     const prefix = (n: number) => names.slice(0, n).join('/');
     // The deepest directory on the way; all above it are directories too.
@@ -116,15 +104,22 @@ export function createGitlabReads(options: { get: ReadOnlyGet; api: string; defa
     while (depth > 0 && !(await tree.isDirectory(prefix(depth)))) depth--;
     if (depth < names.length - 1) {
       const first = prefix(depth + 1);
-      if (await readFileVersion(repo, first, ref)) {
-        if ((await tree.entryOf(first))?.mode === '120000') throw linkedDirectory(first, repo);
-        throw notADirectory(first, path);
-      }
-      if (await isSubmodule(first)) throw notADirectory(first, path);
-      return;
+      if (!(await readFileVersion(repo, first, ref))) return;
+      if ((await tree.entryOf(first, 1000))?.mode === '120000') throw linkedDirectory(first, repo);
+      throw notADirectory(first, path);
     }
     if (await tree.isDirectory(path)) throw notAFile(path);
-    if (await isSubmodule(path)) throw notAFile(path);
+  };
+
+  /**
+   * The files API serves a submodule as an empty file: 200, `size: 0`, `content: ""` (seen on gitlab.com; lib/gitlab/git/blob.rb,
+   * `when :COMMIT`). An empty content is a file only if the listing of its directory says so: a change would put a file
+   * in the place of the submodule, a deletion would remove it.
+   */
+  const refuseSubmodule = (tree: ReturnType<typeof treeOf>) => async (path: string) => {
+    const entry = await tree.entryOf(path, 1000);
+    if (!entry?.mode) throw modeUnknown(path, 'GitLab did not list it in its directory', 'listing_truncated');
+    if (entry.mode === '160000') throw notAFile(path);
   };
 
   /**
@@ -135,7 +130,8 @@ export function createGitlabReads(options: { get: ReadOnlyGet; api: string; defa
    */
   const refuseLinkUpdates = async (repo: string, tree: ReturnType<typeof treeOf>, files: Array<{ path: string; before?: string; after: string | null }>) => {
     for (const f of files) {
-      if (f.after === null || f.before === undefined || f.before.endsWith('\n') || f.before.length > 4096) continue;
+      // No link has an empty target: an empty content has had its mode looked at.
+      if (f.after === null || !f.before || f.before.endsWith('\n') || f.before.length > 4096) continue;
       const entry = await tree.entryOf(f.path);
       if (!entry?.mode) throw modeUnknown(f.path, 'GitLab did not list it in its directory', 'listing_truncated');
       if (entry.mode === '120000') throw symlinkRefused(f.path, repo);
@@ -155,7 +151,10 @@ export function createGitlabReads(options: { get: ReadOnlyGet; api: string; defa
       const head = (await get<Branch>(branchUrl(input.repository, base), 'branches.get')).commit?.id;
       if (!head) throw new GcpCoreError('UPSTREAM_ERROR', `GitLab did not say which commit ${base} is on`);
       const tree = treeOf(input.repository, head);
-      const files = await planAt(input, p => readFileVersion(input.repository, p, head), refuseAbsent(input.repository, head, tree));
+      const files = await planAt(input, p => readFileVersion(input.repository, p, head), {
+        absent: refuseAbsent(input.repository, head, tree),
+        empty: refuseSubmodule(tree),
+      });
       await refuseLinkUpdates(input.repository, tree, files);
       // Only a change that would be written needs a branch.
       const branch = files.length > 0 ? branchName(input.branch) : input.branch;
@@ -165,7 +164,21 @@ export function createGitlabReads(options: { get: ReadOnlyGet; api: string; defa
           input.repository,
           name => get(branchUrl(input.repository, name), 'branches.get'),
           // https://docs.gitlab.com/api/branches/#list-repository-branches, `search` with `^`.
-          under => get(`${project(input.repository)}/repository/branches`, 'branches.list', { search: `^${under}`, per_page: 1 }),
+          async under => {
+            const names: string[] = [];
+            // The search ignores case: every page, until one holds the exact prefix.
+            for (let page = 1; page <= 100; page++) {
+              const found = await get<Array<{ name?: string }>>(`${project(input.repository)}/repository/branches`, 'branches.list', {
+                search: `^${under}`,
+                per_page: 100,
+                page,
+              });
+              if (!Array.isArray(found)) break;
+              names.push(...found.map(b => b.name ?? ''));
+              if (found.length < 100 || names.some(name => name.startsWith(under))) break;
+            }
+            return names;
+          },
         );
       }
       return { keep, base, head, branch, files };

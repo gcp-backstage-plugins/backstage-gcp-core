@@ -40,6 +40,29 @@ export async function orUndefined<T>(p: Promise<T>): Promise<T | undefined> {
   }
 }
 
+/** A submodule or a file stands where a directory is needed. */
+export const notADirectory = (at: string, path: string) =>
+  refusal('INVALID_REQUEST', `${at} is not a directory, so ${path} cannot be a file`, 'not_a_file', [at]);
+
+/** The first directory on the way to `path` that is in `set`. */
+export function above(path: string, set: ReadonlySet<string>): string | undefined {
+  const names = path.split('/');
+  for (let n = 1; n < names.length; n++) {
+    const at = names.slice(0, n).join('/');
+    if (set.has(at)) return at;
+  }
+  return undefined;
+}
+
+/**
+ * The order to write in: as planned, unless a file takes the place of a directory above another, which then goes first.
+ */
+export function writeOrder<F extends { path: string; after: string | null }>(files: F[]): F[] {
+  const deleted = new Set(files.filter(f => f.after === null).map(f => f.path));
+  if (!files.some(f => f.after !== null && above(f.path, deleted))) return files;
+  return [...files].sort((a, b) => Number(b.after === null) - Number(a.after === null));
+}
+
 /**
  * Plans the change on the files of one commit, after checking that those the caller read are unchanged there. The
  * branch is then created from that same commit, so what is written is never older than what it is written on.
@@ -47,8 +70,12 @@ export async function orUndefined<T>(p: Promise<T>): Promise<T | undefined> {
 export async function planAt(
   input: GitOpsChangeRequestInput,
   read: (path: string) => Promise<{ content: string; version?: string } | undefined>,
-  /** Throws when nothing can be a file at a path to change, where the read found none. */
-  absent?: (path: string) => Promise<void>,
+  checks: {
+    /** Throws when nothing can be a file at a path to change, where the read found none. */
+    absent?: (path: string) => Promise<void>;
+    /** Throws when what a path to change reads as empty is no file. */
+    empty?: (path: string) => Promise<void>;
+  } = {},
 ) {
   const expected = expectedVersions(input, repoPath);
   const cache = new Map<string, ReturnType<typeof read>>();
@@ -71,11 +98,22 @@ export async function planAt(
       }
     },
   }));
-  return planMutations(mutations, async path => {
+  const missing: string[] = [];
+  const files = await planMutations(mutations, async path => {
     const file = await cached(path);
-    if (!file) await absent?.(path);
+    if (!file) missing.push(path);
+    else if (file.content === '') await checks.empty?.(path);
     return file?.content;
   });
+  const deleted = new Set(files.filter(f => f.after === null).map(f => f.path));
+  // Below an entry this request deletes there is nothing to look at: it was a file or a link, and will be gone.
+  for (const path of missing) if (!above(path, deleted)) await checks.absent?.(path);
+  const written = new Set(files.filter(f => f.after !== null).map(f => f.path));
+  for (const path of written) {
+    const at = above(path, written);
+    if (at) throw notADirectory(at, path);
+  }
+  return files;
 }
 
 /** A change never replaces a symbolic link (git mode 120000): the link would be lost, or point to nowhere. */
@@ -87,10 +125,6 @@ export const linkedDirectory = (link: string, repository: string) =>
   refusal('INVALID_REQUEST', `${link} is a symbolic link in ${repository}: nothing is written below it; name the directory it points to`, 'linked_directory', [link]);
 
 export const notAFile = (path: string) => refusal('INVALID_REQUEST', `${path} is not a file`, 'not_a_file', [path]);
-
-/** A submodule or a file stands where a directory is needed. */
-export const notADirectory = (at: string, path: string) =>
-  refusal('INVALID_REQUEST', `${at} is not a directory, so ${path} cannot be a file`, 'not_a_file', [at]);
 
 /** The mode of a changed file cannot be checked, so it may be a symbolic link or an executable: nothing is written. */
 export const modeUnknown = (path: string, why: string, reason: 'listing_truncated' | 'listing_too_large') =>
@@ -108,15 +142,17 @@ export async function assertBranchFree(
   branch: string,
   repository: string,
   taken: (name: string) => Promise<unknown>,
-  below: (prefix: string) => Promise<unknown>,
+  below: (prefix: string) => Promise<string[]>,
 ): Promise<void> {
   const parts = branch.split('/');
   for (let n = parts.length; n > 0; n--) {
     const name = parts.slice(0, n).join('/');
     if (await orUndefined(taken(name))) throw branchExists(name, repository);
   }
+  // By exact name: a search of the forge may ignore case, a reference does not.
   const under = await orUndefined(below(`${branch}/`));
-  if (Array.isArray(under) && under.length > 0) throw branchExists(`${branch}/…`, repository);
+  const found = under?.find(name => name.startsWith(`${branch}/`));
+  if (found) throw branchExists(found, repository);
 }
 
 /**

@@ -158,7 +158,18 @@ const lastCommit = (repo: GitRepo, ref: string, path: string) => repo.git(['log'
 
 export const GITLAB_PROJECT = '/api/v4/projects/grp%2Fiac';
 
-/** GitLab REST v4 (repository files, branches, commits with `start_sha` or `start_branch`, merge requests). */
+/**
+ * GitLab REST v4 (repository files, tree, branches, commits with `start_sha` or `start_branch`, merge requests).
+ *
+ * What the reads answer was seen on gitlab.com on 2026-12-25, on public projects, without credentials:
+ * - files API: a submodule is 200 with `size: 0`, `content: ""` and the commit it points to as `blob_id`; a symbolic
+ *   link is 200 with the path it points to as content, no final newline; a directory, nothing, and a path below a file,
+ *   a link or a submodule are 404 `File Not Found`;
+ * - tree of a path: a directory is listed (a submodule in it as `type: commit`, `mode: 160000`; a link as `120000`);
+ *   a file, a link, a submodule, nothing and a path below a file are 404;
+ * - commits by path: `[]` for nothing and for a path below a file;
+ * - branches: `search=^x` ignores case (`^MASTER` answers `master`), `branches/Master` does not (404).
+ */
 export function fakeGitlab(repo: GitRepo) {
   const P = GITLAB_PROJECT;
   return fakeHost((method, path, url, body) => {
@@ -167,8 +178,11 @@ export function fakeGitlab(repo: GitRepo) {
     if (method === 'GET' && path.startsWith(`${P}/repository/files/`)) {
       const file = decodeURIComponent(path.slice(`${P}/repository/files/`.length));
       const ref = url.searchParams.get('ref')!;
-      // A directory or a submodule is no file of this API.
-      if (['040000', '160000'].includes(repo.modeOf(ref, file))) return { status: 404 };
+      // A directory is no file of this API; a submodule is an empty one.
+      if (repo.modeOf(ref, file) === '040000') return { status: 404 };
+      if (repo.modeOf(ref, file) === '160000') {
+        return { json: { content: '', encoding: 'base64', size: 0, blob_id: repo.blobOf(ref, file), last_commit_id: lastCommit(repo, ref, file) } };
+      }
       // A symbolic link is served as its own blob: the path it points to.
       const content = repo.read(ref, file);
       if (content === undefined) return { status: 404 };
@@ -188,16 +202,13 @@ export function fakeGitlab(repo: GitRepo) {
       });
       return { json: entries.slice(from, from + size) };
     }
-    // https://docs.gitlab.com/api/commits/#list-repository-commits, with `path`.
-    if (call === `GET ${P}/repository/commits`) {
-      const sha = repo.resolve(url.searchParams.get('ref_name')!)!;
-      const found = repo.git(['log', '-n', '1', '--format=%H', sha, '--', url.searchParams.get('path')!]).trim();
-      return { json: found ? [{ id: found }] : [] };
-    }
     // https://docs.gitlab.com/api/branches/#list-repository-branches, `search=^prefix`.
     if (call === `GET ${P}/repository/branches`) {
-      const prefix = url.searchParams.get('search')!.replace(/^\^/, '');
-      return { json: repo.branches().filter(b => b.startsWith(prefix)).map(name => ({ name })) };
+      // The search ignores case.
+      const prefix = url.searchParams.get('search')!.replace(/^\^/, '').toLowerCase();
+      const size = Number(url.searchParams.get('per_page') ?? 20);
+      const from = (Number(url.searchParams.get('page') ?? 1) - 1) * size;
+      return { json: repo.branches().filter(b => b.toLowerCase().startsWith(prefix)).slice(from, from + size).map(name => ({ name })) };
     }
     if (path.startsWith(`${P}/repository/branches/`)) {
       const branch = decodeURIComponent(path.slice(`${P}/repository/branches/`.length));

@@ -320,6 +320,63 @@ describe.each(FORGES)('$name: what stands at a path, or above it', forge => {
     }
   });
 
+  const many = (mutations: FileMutation[]): GitOpsChangeRequestInput => ({ ...change(mutations[0]), mutations });
+  const outcome = async (request: GitOpsChangeRequestInput) => {
+    const host = forge.fake(repo);
+    const provider = forge.create(host.fetch, false);
+    const preview = await provider.previewChangeRequest!(request);
+    const opened = await provider.openChangeRequest(request).then(
+      r => (r.status === 'opened' ? 'ready' : r.status),
+      e => e.details?.reason ?? e.message,
+    );
+    return { preview: preview.refusal?.reason ?? preview.status, opened, writes: host.seen.filter(s => s.method !== 'GET').length };
+  };
+
+  it('an empty file is changed and deleted: only a submodule that reads as one is refused', async () => {
+    repo.push('main', { 'sub/empty.txt': '' });
+    expect(await outcome(many([write('sub/empty.txt')]))).toMatchObject({ preview: 'ready', opened: 'ready' });
+  });
+
+  it('a submodule is refused also when the mutation reads JSON from it', async () => {
+    repo.submodule('main', 'sub/module');
+    const request = many([jsonFileMutation('sub/module', (v: object) => v)]);
+    expect(await outcome(request)).toEqual({ preview: 'not_a_file', opened: 'not_a_file', writes: 0 });
+  });
+
+  it.each([
+    ['the file first', ['n', 'n/m']],
+    ['the file below first', ['n/m', 'n']],
+    ['deeper', ['n', 'n/o/m']],
+  ])('two new files where one must be a directory for the other are refused (%s)', async (_name, paths) => {
+    expect(await outcome(many(paths.map(write)))).toEqual({ preview: 'not_a_file', opened: 'not_a_file', writes: 0 });
+  });
+
+  it.each(['100644', '120000'])('an entry (%s) deleted and files added below it, in one request', async mode => {
+    ENTRIES[mode]('a');
+    const request = many([write('a/b'), deleteFileMutation('a')]);
+    expect(await outcome(request)).toMatchObject({ preview: 'ready', opened: 'ready' });
+    expect(repo.read(BRANCH, 'a/b')).toBe('new\n');
+    expect(repo.read(BRANCH, 'top.txt')).toBe('x\n');
+  });
+
+  it('a branch whose name differs by its case is no obstacle; one of the same case still is', async () => {
+    repo.setBranch(`${BRANCH.toUpperCase()}/x`, repo.resolve('main')!);
+    expect(await outcome(many([write('top.txt')]))).toMatchObject({ preview: 'ready', opened: 'ready' });
+    repo.deleteBranch(BRANCH);
+    repo.setBranch(`${BRANCH}/x`, repo.resolve('main')!);
+    expect(await outcome(many([write('top.txt')]))).toMatchObject({ preview: 'branch_exists', opened: 'branch_exists', writes: 0 });
+  });
+
+  it('a listing of branches that ignores case is read by exact name', async () => {
+    const host = forge.fake(repo);
+    host.state.hook = call => {
+      if (/matching-refs/.test(call)) return { status: 200, json: [{ ref: `refs/heads/${BRANCH.toUpperCase()}/x` }] };
+      return /\/repository\/branches$/.test(call) ? { status: 200, json: [{ name: `${BRANCH.toUpperCase()}/x` }] } : undefined;
+    };
+    const preview = await forge.create(host.fetch, false).previewChangeRequest!(change(write('top.txt')));
+    expect(preview.status).toBe('ready');
+  });
+
   class FileChanged extends GcpCoreError {}
   it.each<[string, () => unknown, object | undefined]>([
     ['a string', () => 'the file changed', undefined],
@@ -358,10 +415,10 @@ describe('GitLab: the calls a new file costs in a large directory (#130)', () =>
   afterEach(() => repo.remove());
 
   it.each<[number, 'files' | 'directories', string, number]>([
-    [1200, 'files', 'big/new.txt', 4],
-    [10050, 'files', 'big/new.txt', 4],
-    [1200, 'directories', 'big/new/new.txt', 5],
-    [10050, 'directories', 'big/new/new.txt', 5],
+    [1200, 'files', 'big/new.txt', 3],
+    [10050, 'files', 'big/new.txt', 3],
+    [1200, 'directories', 'big/new/new.txt', 4],
+    [10050, 'directories', 'big/new/new.txt', 4],
   ])('%i %s, a new file %s: %i calls to check it', async (count, kind, path, calls) => {
     repo.fill('main', 'big', count, kind);
     const host = fakeGitlab(repo);
@@ -379,16 +436,6 @@ describe('GitLab: the calls a new file costs in a large directory (#130)', () =>
     expect(checking).toHaveLength(calls);
     expect(checking.filter(s => s.path.endsWith('/tree')).every(s => s.query.per_page === '1')).toBe(true);
     // The count holds the read of the file itself.
-  });
-
-  it('a new file that a listing shows to be a link is refused', async () => {
-    repo.symlink('main', 'env', 'top.txt');
-    const host = fakeGitlab(repo);
-    // The files API would serve a link: here it answers that there is nothing.
-    host.state.hook = call => (call.endsWith('/repository/files/env') ? { status: 404 } : undefined);
-    const provider = createGitlabGitOpsProvider({ baseUrl: 'https://git.example.com', token: 't', shadowMode: false, fetch: host.fetch, sleep });
-    const request = { repository: 'grp/iac', branch: 'change', title: 't', description: 'd', actorEmail: 'dev@example.com', mutations: [replaceFileMutation('env', 'y')] };
-    expect(await provider.previewChangeRequest!(request)).toMatchObject({ refusal: { reason: 'symlink', paths: ['env'] } });
   });
 });
 
@@ -414,6 +461,23 @@ describe('the simulated provider previews as it opens', () => {
     });
     await p.openChangeRequest(input);
     expect(await p.previewChangeRequest!(input)).toMatchObject({ refusal: { reason: 'branch_exists' } });
+  });
+
+  it('refuses a directory, a path below a file, and two files of which one must be a directory', async () => {
+    const p = createSimulatedGitOpsProvider({ files: { 'o/iac': { 'dir/a': '1' } } });
+    for (const mutations of [
+      [replaceFileMutation('dir', 'x')],
+      [deleteFileMutation('dir')],
+      [replaceFileMutation('dir/a/b', 'x')],
+      [replaceFileMutation('n', 'x'), replaceFileMutation('n/m', 'y')],
+    ]) {
+      expect(await p.previewChangeRequest!({ ...input, mutations })).toMatchObject({ refusal: { reason: 'not_a_file' } });
+      await expect(p.openChangeRequest({ ...input, mutations })).rejects.toMatchObject({ details: { reason: 'not_a_file' } });
+    }
+    expect(p.requests).toEqual([]);
+    expect(await p.previewChangeRequest!({ ...input, mutations: [deleteFileMutation('dir/a'), replaceFileMutation('dir/a/b', 'x')] })).toMatchObject({
+      status: 'ready',
+    });
   });
 
   it('a test can ask for any refusal, the same on the preview and on the request', async () => {

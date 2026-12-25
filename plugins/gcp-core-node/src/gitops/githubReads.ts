@@ -1,6 +1,7 @@
 /** The reads of the GitHub provider: what `openChangeRequest` checks before it writes, and nothing that writes. */
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
+  above,
   assertBranchFree,
   branchName,
   linkedDirectory,
@@ -13,6 +14,7 @@ import {
   repoPath,
   symlinkRefused,
   trusted,
+  writeOrder,
 } from './plan';
 import { refusal, withReason } from './refusals';
 import type { GitOpsChangeRequestInput } from './types';
@@ -112,7 +114,8 @@ export function createGithubReads(options: {
         sha = entry.sha;
       }
     };
-    const files = await planAt(input, p => readContent(input.repository, p, baseSha, true), refuseAbsent);
+    const files = await planAt(input, p => readContent(input.repository, p, baseSha, true), { absent: refuseAbsent });
+    const deleted = new Set(files.filter(f => f.after === null).map(f => f.path));
     /** `itself`: the entry of the file is looked at too, not only the directories on its way. */
     const modeOf = async (path: string, itself: boolean) => {
       const names = path.split('/');
@@ -135,13 +138,14 @@ export function createGithubReads(options: {
         await modeOf(f.path, false);
         entries.push({ path: f.path, mode: '100644', type: 'blob', sha: null });
       } else if (f.before === undefined) {
-        await modeOf(f.path, false);
+        // What this request deletes on the way is not there any more.
+        if (!above(f.path, deleted)) await modeOf(f.path, false);
         entries.push({ path: f.path, mode: '100644', type: 'blob', content: f.after });
       } else {
         entries.push({ path: f.path, mode: await modeOf(f.path, true), type: 'blob', content: f.after });
       }
     }
-    return { base, baseSha, treeOfBase, files, entries };
+    return { base, baseSha, treeOfBase, files, entries: writeOrder(files.map((f, i) => ({ ...f, entry: entries[i] }))).map(f => f.entry) };
   };
 
   /**
@@ -160,7 +164,10 @@ export function createGithubReads(options: {
           input.repository,
           name => get(gitRef(input.repository, name), 'git.refs.get'),
           // https://docs.github.com/en/rest/git/refs#list-matching-references
-          under => get(`${repoUrl(input.repository)}/git/matching-refs/heads/${under}`, 'git.refs.matching'),
+          async under => {
+            const refs = await get<Array<{ ref?: string }>>(`${repoUrl(input.repository)}/git/matching-refs/heads/${under}`, 'git.refs.matching');
+            return Array.isArray(refs) ? refs.map(r => (r.ref ?? '').replace(/^refs\/heads\//, '')) : [];
+          },
         );
       }
       return { ...planned, keep, branch };

@@ -13,6 +13,9 @@ bump: feature
   through its parents (#130).
 - `-node`: a branch named like a part of the new one (`a` for `a/b`), or below it, is told as `branch_exists` before
   any write (#133).
+- `-node`: a GitLab submodule, which its files API serves as an empty file, is refused (`not_a_file`); two new files
+  of which one must be a directory for the other are refused; the simulator refuses a directory and a path below a file
+  (#133).
 - A plugin that rebuilds the provider object (`{ ...service.gitops }` or its own literal) must forward
   `previewChangeRequest` and `honoursExpectedVersions`, which a copy does not carry, and only if it does not replace
   `openChangeRequest` (#133).

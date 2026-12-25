@@ -7,7 +7,7 @@ import {
   type PipelineStatus,
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
-import { branchExists, planAt } from './plan';
+import { above, branchExists, notADirectory, notAFile, planAt } from './plan';
 import { refusal, rethrow } from './refusals';
 import { blobVersion, builtIn, UNVERSIONED, versioned } from './versions';
 
@@ -65,10 +65,21 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
   const check = async (input: GitOpsChangeRequestInput) => {
     const asked = options.refuse?.(input);
     if (asked) throw refusal(CODES[asked] ?? 'INVALID_REQUEST', `simulated refusal: ${asked}`, asked);
-    const files = await planAt(input, async path => {
-      const content = repos.get(input.repository)?.get(path);
-      return content === undefined ? undefined : { content, version: blobVersion(content) };
-    });
+    const held = repos.get(input.repository) ?? new Map<string, string>();
+    const files = await planAt(
+      input,
+      async path => {
+        const content = held.get(path);
+        return content === undefined ? undefined : { content, version: blobVersion(content) };
+      },
+      {
+        async absent(path) {
+          if ([...held.keys()].some(k => k.startsWith(`${path}/`))) throw notAFile(path);
+          const file = above(path, new Set(held.keys()));
+          if (file) throw notADirectory(file, path);
+        },
+      },
+    );
     if (files.length > 0 && branches.has(`${input.repository}#${input.branch}`)) throw branchExists(input.branch, input.repository);
     return files;
   };

@@ -180,7 +180,10 @@ for group reads.
     `openChangeRequest` throws the very value the mutation threw, class, message and own `details.reason` included;
     `mutation_failed` is added only to an error that had none.
     `not_a_file` covers a directory, a submodule, and a path below a file or a submodule, whether the change writes or
-    deletes. `branch_exists` covers a branch that keeps the new one from being made (`a` when `a/b` is asked). GitHub's rate limit answered as 403 is
+    deletes, and two new files of one request of which one would have to be a directory (`n` and `n/m`). A request may
+    delete a file or a link and add files below that name. It may not do the reverse (delete every file of a directory
+    and add a file of its name): make two requests. `branch_exists` covers a branch that keeps the new one from being
+    made (`a` when `a/b` is asked), by exact name, case included. GitHub's rate limit answered as 403 is
     `rate_limited` when the headers say so.
   - **GitOps: the change is opened on the files as they were read.** The built-in providers resolve the commit of the
     target branch once, read every file at that commit and create the source branch from it (GitLab `start_sha`, GitHub
@@ -208,9 +211,9 @@ for group reads.
     A copy of `GcpCoreService.gitops` (`{ ...gitops }`) carries neither `honoursExpectedVersions` nor
     `previewChangeRequest`: a plugin that builds its own object from the provider forwards both, and only if it leaves
     `openChangeRequest` as it is.
-    For a new file, GitLab is asked one call per directory level with one entry per listing, then one for the history of
-    the path, whatever the size of the directories; a directory is paged through only to say what stands there, or for a
-    path that existed before.
+    For a new file, GitLab is asked one call per directory level with one entry per listing, whatever the size of the
+    directories; a directory is paged through only to say what stands on the way. GitLab serves a submodule as an empty
+    file, so the directory of a file that reads as empty is listed to tell them apart.
     **Rules on commit messages.** With the built-in providers every commit message ends with a
     `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
     last line, otherwise every change request is refused (nothing unsafe happens).

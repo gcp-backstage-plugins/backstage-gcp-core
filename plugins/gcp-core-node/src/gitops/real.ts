@@ -8,7 +8,7 @@ import { safeLink } from '../helpers/safeLink';
 import { referencePrefixes, writtenValue } from '../helpers/trustedFields';
 import { createGithubReads } from './githubReads';
 import { createGitlabReads } from './gitlabReads';
-import { branchExists, branchName, notFound, repoPath, type ReadOnlyGet } from './plan';
+import { branchExists, branchName, notFound, repoPath, type ReadOnlyGet, writeOrder } from './plan';
 import { rethrow, withReason } from './refusals';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
 import { builtIn, UNVERSIONED, versioned } from './versions';
@@ -310,7 +310,7 @@ export function createGitlabGitOpsProvider(
             branch,
             start_sha: head,
             commit_message: `${commitMessage(input, keep)}\n\n${mark}`,
-            actions: files.map(f => {
+            actions: writeOrder(files).map(f => {
               if (f.after === null) return { action: 'delete', file_path: f.path };
               return { action: f.before === undefined ? 'create' : 'update', file_path: f.path, content: f.after };
             }),
