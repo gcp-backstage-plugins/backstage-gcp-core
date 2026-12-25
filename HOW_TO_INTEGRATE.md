@@ -165,13 +165,18 @@ for group reads.
     provider's own write is not seen. A plugin reads the same property on `GcpCoreService.gitops`, where it is always a
     boolean: `false` means auto-merge is not asked, `true` does not by itself mean that it is (see below); absent, with
     an earlier gcp-core-node, it says nothing.
+    **Symbolic links and modes.** The built-in providers never replace a symbolic link: a change of its content is
+    refused (`INVALID_REQUEST`, `details.reason: 'symlink'`), name the file it points to; a deletion removes the link.
+    GitHub keeps the executable bit, and a change is refused when its truncated listing hides the mode of a file.
+    A copy of `GcpCoreService.gitops` (`{ ...gitops }`) does not carry `honoursExpectedVersions`.
     **Rules on commit messages.** With the built-in providers every commit message ends with a
     `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
     last line, otherwise every change request is refused (nothing unsafe happens).
     **When a write or the opening of the change request fails** (refused, or its answer lost), the built-in providers
     delete the branch only with proof: its head is the commit of this very call (each commit message ends with a
     `Gcp-Core-Request: <random id>` line) and no change request is open on it. Then the same request can be made again.
-    A deletion that gets no answer is looked into before the branch is said to be left.
+    A deletion that gets no answer is looked into before the branch is said to be left, and a branch is said to be gone
+    only while the target branch can still be read (a forge answers 404 to a lost access too).
     In every other case the branch stays. The error then carries `details.branchLeft` (a forge that cannot be asked is
     one such case), or is `branch_exists` when the branch holds something else: look at it and its change request before
     deleting it, or use another name. A forge that applies a write after it was looked at leaves a branch too. A push

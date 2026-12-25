@@ -120,12 +120,8 @@ async function assertStillAsRead(provider: GcpGitOpsProvider, input: GitOpsChang
  * says `executed` for an opened change request, `no_change` when there was nothing to write.
  */
 export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowContext): GcpGitOpsProvider {
-  return {
+  const wrapped: GcpGitOpsProvider = {
     id: provider.id,
-    // What the plugins see of the rule below (`unchecked`): read at each access, as the rule is at each call.
-    get honoursExpectedVersions() {
-      return honoursVersions(provider);
-    },
     readFile: (...a) => provider.readFile(...a),
     readFileVersion: (...a) => provider.readFileVersion(...a),
     getChangeRequestState: ref => provider.getChangeRequestState(ref),
@@ -189,6 +185,9 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
       return { status: 'shadow_skip', files, ...refused };
     },
   };
+  // What the plugins see of the rule above (`unchecked`): read at each access, as the rule is at each call. Not
+  // enumerable, so that a copy which replaces `openChangeRequest` does not carry the answer of this provider.
+  return Object.defineProperty(wrapped, 'honoursExpectedVersions', { get: () => honoursVersions(provider) });
 }
 
 /** The audit row of a live auto-merge request, apart from the one of the change request it belongs to. */
