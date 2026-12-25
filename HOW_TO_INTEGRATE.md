@@ -162,7 +162,9 @@ for group reads.
     should give `version`, honour `expectedVersions` itself and then say so (`honoursExpectedVersions: true`). Without
     that declaration gcp-core compares the versions before calling it (presence only for a file it gives no `version`
     for), **never asks it for auto-merge** and warns on the result, because a merge between that comparison and the
-    provider's own write is not seen.
+    provider's own write is not seen. A plugin reads the same property on `GcpCoreService.gitops`, where it is always a
+    boolean: `false` means auto-merge is not asked, `true` does not by itself mean that it is (see below); absent, with
+    an earlier gcp-core-node, it says nothing.
     **Rules on commit messages.** With the built-in providers every commit message ends with a
     `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
     last line, otherwise every change request is refused (nothing unsafe happens).

@@ -122,6 +122,10 @@ async function assertStillAsRead(provider: GcpGitOpsProvider, input: GitOpsChang
 export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowContext): GcpGitOpsProvider {
   return {
     id: provider.id,
+    // What the plugins see of the rule below (`unchecked`): read at each access, as the rule is at each call.
+    get honoursExpectedVersions() {
+      return honoursVersions(provider);
+    },
     readFile: (...a) => provider.readFile(...a),
     readFileVersion: (...a) => provider.readFileVersion(...a),
     getChangeRequestState: ref => provider.getChangeRequestState(ref),
