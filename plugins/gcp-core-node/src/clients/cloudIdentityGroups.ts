@@ -1,4 +1,5 @@
 import { normalizeEmail } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import { celEmail } from './google/util';
 
 /** Member of a Cloud Identity group (https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships). */
 export interface GroupMember {
@@ -9,18 +10,25 @@ export interface GroupMember {
 }
 
 /**
- * Answer of a look-up of one direct membership. `absent` is said only when the group was read and the account is not
- * among its direct members; anything that leaves a doubt is `unknown`, never `absent`:
+ * Answer of a look-up of one direct membership. `absent` is said only when the look-up answered 404 and the whole group,
+ * read in one page, does not hold the account; anything that leaves a doubt is `unknown`, never `absent`:
  * - `denied`: the API answered 401 or 403. Cloud Identity can answer 403 for something that does not exist as for a
  *   missing right: the two are not told apart;
  * - `group_not_found`: the API answered 404 about the group;
+ * - `unconfirmed`: the two reads do not settle it: the list holds the account the look-up did not find, the group has
+ *   more direct members than one page (1,000), or a membership found is gone when read;
+ * - `expired`: the membership is there, every one of its roles past its `expireTime`;
  * - `unavailable`: no answer, a quota (429) or a server error;
  * - `unreadable`: any other answer.
+ *
+ * What stays open, so that `absent` is not proof enough to take something away from a person on its own: an account
+ * asked by an alias (not documented; the list compares the same address), and one added a moment before, that both
+ * reads may not show yet. In a group larger than one page, a non-member is always `unknown`.
  */
 export type GroupMembershipLookup =
   | { status: 'member' }
   | { status: 'absent' }
-  | { status: 'unknown'; reason: 'denied' | 'group_not_found' | 'unavailable' | 'unreadable' };
+  | { status: 'unknown'; reason: 'denied' | 'group_not_found' | 'unconfirmed' | 'expired' | 'unavailable' | 'unreadable' };
 
 /**
  * Cloud Identity Groups API v1 (https://docs.cloud.google.com/identity/docs/reference/rest). `GcpCoreService.clients`
@@ -74,11 +82,12 @@ export function createSimulatedCloudIdentityGroupsClient(groups: Record<string, 
     state,
     denied,
     async lookupMember(groupEmail, memberEmail) {
-      const g = normalizeEmail(groupEmail);
+      const id = celEmail(memberEmail);
+      const g = celEmail(groupEmail);
       if (denied.has(g)) return { status: 'unknown', reason: 'denied' };
       const members = state.get(g);
       if (!members) return { status: 'unknown', reason: 'group_not_found' };
-      return { status: members.has(normalizeEmail(memberEmail)) ? 'member' : 'absent' };
+      return { status: members.has(id) ? 'member' : 'absent' };
     },
     async listMembers(groupEmail) {
       return [...(state.get(normalizeEmail(groupEmail)) ?? [])].sort().map(email => ({

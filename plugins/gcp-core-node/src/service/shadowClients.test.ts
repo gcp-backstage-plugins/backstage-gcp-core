@@ -23,6 +23,7 @@ const memoryAudit = () => {
 const answer = (url: string, fallback: object) => {
   if (url.includes('groups:lookup')) return { name: 'groups/g1' };
   if (url.includes('memberships:lookup')) return { name: 'groups/g1/memberships/m1' };
+  if (url.endsWith('/memberships/m1')) return { name: 'groups/g1/memberships/m1', roles: [{ name: 'MEMBER' }] };
   return fallback;
 };
 
@@ -335,7 +336,7 @@ describe('the membership look-up through the service', () => {
     const google = readOnlyGoogle();
     const { core, rows } = build({ shadowMode: true }, { fetch: google.fetch });
     expect(await core.clients.cloudIdentityGroups.lookupMember!('team@example.com', 'alice@example.com')).toEqual({ status: 'member' });
-    expect(google.calls).toHaveLength(2);
+    expect(google.calls).toHaveLength(3);
     expect(rows).toEqual([]);
 
     const { lookupMember: _without, ...older } = createSimulatedCloudIdentityGroupsClient();

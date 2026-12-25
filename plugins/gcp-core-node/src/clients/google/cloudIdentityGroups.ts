@@ -15,9 +15,12 @@ const DISCUSSION_FORUM_LABEL = 'cloudidentity.googleapis.com/groups.discussion_f
 interface Membership {
   name?: string;
   preferredMemberKey?: { id?: string };
-  roles?: Array<{ name?: string }>;
+  roles?: Array<{ name?: string; expiryDetail?: { expireTime?: string } }>;
   type?: string;
 }
+
+/** The largest page `memberships.list` gives in the `BASIC` view (`pageSize`, same page as `lookupMember` cites). */
+const BASIC_PAGE = 1000;
 
 type UnknownReason = Extract<GroupMembershipLookup, { status: 'unknown' }>['reason'];
 
@@ -75,6 +78,50 @@ export function createGoogleCloudIdentityGroupsClient(options: {
       operation: 'memberships.lookup',
     });
 
+  /**
+   * The look-up gives a name only; the membership says whether it has expired
+   * (https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/get, `roles[].expiryDetail`).
+   */
+  const stillValid = async (name: string): Promise<GroupMembershipLookup> => {
+    let found: Membership | null;
+    try {
+      found = await http.request<Membership | null>({ url: `${BASE}/${name}`, target: TARGET, operation: 'memberships.get' });
+    } catch (err) {
+      return (err as GcpCoreError).code === 'NOT_FOUND' ? { status: 'unknown', reason: 'unconfirmed' } : unknownBecause(err);
+    }
+    if (found?.name !== name) return { status: 'unknown', reason: 'unreadable' };
+    const expiries = (found.roles ?? []).map(r => r.expiryDetail?.expireTime);
+    // A role without an expiry keeps the membership.
+    if (expiries.length === 0 || expiries.some(e => e === undefined)) return { status: 'member' };
+    const times = expiries.map(e => Date.parse(e!));
+    if (times.some(Number.isNaN)) return { status: 'unknown', reason: 'unreadable' };
+    return times.every(t => t <= Date.now()) ? { status: 'unknown', reason: 'expired' } : { status: 'member' };
+  };
+
+  /**
+   * A 404 on the look-up is taken for "not a member" only if the memberships of this very group can be read now and
+   * that read, complete in one page, does not hold the account
+   * (https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/list). When in doubt the side
+   * taken is `unknown`: an `absent` can make a plugin remove somebody.
+   */
+  const confirmedAbsent = async (parent: string, id: string): Promise<GroupMembershipLookup> => {
+    let page: { memberships?: Membership[]; nextPageToken?: string } | null;
+    try {
+      page = await http.request({
+        url: `${BASE}/${parent}/memberships`,
+        query: { view: 'BASIC', pageSize: BASIC_PAGE },
+        target: TARGET,
+        operation: 'memberships.list',
+      });
+    } catch (err) {
+      return unknownBecause(err);
+    }
+    if (!page) return { status: 'unknown', reason: 'unreadable' };
+    const keys = (page.memberships ?? []).map(m => m.preferredMemberKey?.id);
+    if (page.nextPageToken || keys.some(k => !k || normalizeEmail(k) === id)) return { status: 'unknown', reason: 'unconfirmed' };
+    return { status: 'absent' };
+  };
+
   return {
     // https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/lookup
     async lookupMember(groupEmail, memberEmail) {
@@ -87,21 +134,14 @@ export function createGoogleCloudIdentityGroupsClient(options: {
       } catch (err) {
         return unknownBecause(err);
       }
+      let name: string | undefined;
       try {
-        const found = await membershipName(parent, id);
-        return found?.name?.startsWith(`${parent}/memberships/`) ? { status: 'member' } : { status: 'unknown', reason: 'unreadable' };
+        name = (await membershipName(parent, id))?.name;
+        if (!name?.startsWith(`${parent}/memberships/`)) return { status: 'unknown', reason: 'unreadable' };
       } catch (err) {
         if ((err as GcpCoreError).code !== 'NOT_FOUND') return unknownBecause(err);
       }
-      // A 404 is taken for "not a member" only if the memberships of this very group can be read now
-      // (https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/list): it then does not
-      // stand for a group that is gone, or one the backend may not see.
-      try {
-        await http.request({ url: `${BASE}/${parent}/memberships`, query: { pageSize: 1 }, target: TARGET, operation: 'memberships.list' });
-        return { status: 'absent' };
-      } catch (err) {
-        return unknownBecause(err);
-      }
+      return name ? stillValid(name) : confirmedAbsent(parent, id);
     },
 
     // https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/list

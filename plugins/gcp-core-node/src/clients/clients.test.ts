@@ -33,6 +33,14 @@ describe('simulated Cloud Identity: look-up of one direct membership', () => {
     expect(await c.lookupMember('inner@example.com', 'alice@example.com')).toEqual({ status: 'absent' });
   });
 
+  it('refuses a value that is no e-mail address, as the Google client does', async () => {
+    const c = createSimulatedCloudIdentityGroupsClient(groups);
+    for (const bad of ["x'@example.com", 'alice', '']) {
+      await expect(c.lookupMember('inner@example.com', bad)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+      await expect(c.lookupMember(bad, 'alice@example.com')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+  });
+
   it('unknown, never absent, for a group it does not know or one the test denies', async () => {
     const c = createSimulatedCloudIdentityGroupsClient(groups);
     expect(await c.lookupMember('nobody@example.com', 'alice@example.com')).toEqual({ status: 'unknown', reason: 'group_not_found' });

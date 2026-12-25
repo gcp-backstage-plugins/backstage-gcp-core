@@ -115,11 +115,13 @@ for group reads.
     payload) in memory with the 10-day retention, purged every 6 hours. To keep it in PostgreSQL, pass
     `overrides.telemetry: createDatabaseTelemetryRecorder({ knex, table: '<prefix>_call_telemetry' })`.
   - One direct membership: `gcpCore.clients.cloudIdentityGroups.lookupMember(group, account)` answers `member`,
-    `absent` or `unknown` (`reason`: `denied`, `group_not_found`, `unavailable`, `unreadable`) without listing the
-    group. A 401 or 403 is `unknown` (Cloud Identity can answer 403 for what does not exist too), and `absent` needs a
-    404 confirmed by a read of the group's memberships. A plugin treats `unknown` as no answer. Before relying on it,
-    check on a real test group what Google answers for a non-member and for an alias of a member: neither is
-    documented. A client you override has the method only if you write it.
+    `absent` or `unknown` (`reason`: `denied`, `group_not_found`, `unconfirmed`, `expired`, `unavailable`,
+    `unreadable`) with at most three reads. A 401 or 403 is `unknown` (Cloud Identity can answer 403 for what does not
+    exist too). `absent` needs a 404 on the look-up and one page of the group (1,000 members) that does not hold the
+    account: in a larger group a non-member is always `unknown`, and the plugin lists the group if it must know. A
+    plugin treats `unknown` as no answer, and does not take something away from a person on `absent` alone: an account
+    asked by an alias, or added a moment before, may read `absent`. Check on a real test group what Google answers for a
+    non-member and for an alias: neither is documented. A client you override has the method only if you write it.
   - Audit of gcp-core's own writes (ITSM ticket, notification, GitOps change request, and the write methods of
     `gcpCore.clients`: Cloud Identity `addMember` / `removeMember`, Service Usage `enableService` / `disableService`; SUITE.md §5): every write
     and every shadow skip goes through `shadowWrite()`, and is audited only when you pass an audit log as
