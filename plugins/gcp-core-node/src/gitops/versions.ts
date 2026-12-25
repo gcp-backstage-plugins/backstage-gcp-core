@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import type { planMutations } from './mutations';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
+
+type FilePlan = Awaited<ReturnType<typeof planMutations>>[number];
 
 /** The git blob id of a content (what `git hash-object` prints), as both forges report it. */
 export function blobVersion(content: string): string {
@@ -51,11 +54,20 @@ export function versioned(input: GitOpsChangeRequestInput): boolean {
 // The function, not the object: a copy of a built-in that replaces `openChangeRequest` is not one.
 const builtIns = new WeakSet<GcpGitOpsProvider['openChangeRequest']>();
 
-/** Marks a provider of this package as one that honours `expectedVersions`. */
-export function builtIn<P extends GcpGitOpsProvider>(provider: P): P {
+/** The reads of `openChangeRequest`, refusals included, without any write: what it would change. */
+export type Preview = (input: GitOpsChangeRequestInput) => Promise<FilePlan[]>;
+
+const previews = new WeakMap<GcpGitOpsProvider['openChangeRequest'], Preview>();
+
+/** Marks a provider of this package as one that honours `expectedVersions`, and keeps its preview. */
+export function builtIn<P extends GcpGitOpsProvider>(provider: P, preview?: Preview): P {
   builtIns.add(provider.openChangeRequest);
+  if (preview) previews.set(provider.openChangeRequest, preview);
   return provider;
 }
+
+/** The preview of a built-in provider that can refuse more than a plan from `readFile` shows. */
+export const previewOf = (provider: GcpGitOpsProvider): Preview | undefined => previews.get(provider.openChangeRequest);
 
 /** A built-in provider, or one of the adopter that says so (`honoursExpectedVersions`). */
 export const honoursVersions = (provider: GcpGitOpsProvider): boolean =>

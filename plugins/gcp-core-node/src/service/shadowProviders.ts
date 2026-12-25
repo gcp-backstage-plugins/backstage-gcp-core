@@ -4,7 +4,7 @@ import type { CloudIdentityGroupsClient, ServiceUsageClient } from '../clients';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from '../gitops';
 import { planMutations } from '../gitops/mutations';
 import { repoPath } from '../gitops/real';
-import { assertNotMoved, expectedVersions, honoursVersions, UNCHECKED, UNVERSIONED, versioned } from '../gitops/versions';
+import { assertNotMoved, expectedVersions, honoursVersions, previewOf, UNCHECKED, UNVERSIONED, versioned } from '../gitops/versions';
 import type { AuditLog } from '../helpers/audit';
 import { insideShadowWrite, isAuditAfterWriteError, shadowWrite } from '../helpers/shadowWrite';
 import type { GcpItsmHook } from '../itsm';
@@ -178,8 +178,10 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
           : r.result;
         return auditAutoMerge(provider.id, input, noted(result), ctx);
       }
-      await assertStillAsRead(provider, input);
-      const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p, input.baseBranch));
+      // A built-in provider plans as it would write, so that the preview announces its refusals too; it only reads.
+      const preview = previewOf(provider);
+      if (!preview) await assertStillAsRead(provider, input);
+      const files = preview ? await preview(input) : await planMutations(input.mutations, p => provider.readFile(input.repository, p, input.baseBranch));
       if (files.length === 0) return { status: 'no_change', files, ...refused };
       await shadowWrite({ ...ctx, ...event, details: { ...event.details, files: files.map(f => f.path) }, write: async () => undefined });
       return { status: 'shadow_skip', files, ...refused };

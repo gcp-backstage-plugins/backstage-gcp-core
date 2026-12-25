@@ -211,8 +211,13 @@ export function fakeGithub(repo: GitRepo) {
       const ref = url.searchParams.get('ref')!;
       let content = repo.read(ref, file);
       if (content === undefined) return { status: 404 };
-      // A symbolic link to a file is answered with that file (https://docs.github.com/en/rest/repos/contents).
-      if (repo.modeOf(ref, file) === '120000') content = repo.read(ref, posix.join(posix.dirname(file), content)) ?? content;
+      // A symbolic link to a file is answered with that file, any other link with the link itself
+      // (https://docs.github.com/en/rest/repos/contents#get-repository-content).
+      if (repo.modeOf(ref, file) === '120000') {
+        const target = posix.join(posix.dirname(file), content);
+        if (!repo.modeOf(ref, target).startsWith('100')) return { json: { type: 'symlink', target: content, sha: repo.blobOf(ref, file) } };
+        content = repo.read(ref, target)!;
+      }
       return { json: { type: 'file', content: b64(content), encoding: 'base64', sha: repo.blobOf(ref, file) } };
     }
     if (call === `GET ${R}/commits`) return { json: [{ sha: lastCommit(repo, url.searchParams.get('sha')!, url.searchParams.get('path')!) }] };

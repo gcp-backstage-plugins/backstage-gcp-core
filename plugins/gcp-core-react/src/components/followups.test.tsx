@@ -102,6 +102,14 @@ describe('KpiTile on a phone', () => {
 });
 
 describe('nothing is told by colour or a tooltip only', () => {
+  it('KpiTile shows the word of its status, not its colour alone', () => {
+    render(<KpiTile label="Spend" value={1} status="amber" />);
+    const word = screen.getByText('Status: Amber');
+    expect(word).toBeVisible();
+    expect(word.getAttribute('data-color')).not.toBe('secondary');
+    expect(screen.getByRole('region', { name: 'Spend' })).toHaveAccessibleDescription('Status: Amber');
+  });
+
   it('KpiTile says its status', () => {
     render(
       <>

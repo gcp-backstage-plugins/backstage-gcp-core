@@ -15,6 +15,9 @@ const fetch: FetchLike = async (u, init) => {
   const json = (v: unknown) => ({ status: 200, ok: true, text: async () => JSON.stringify(v) });
   if (url.pathname.endsWith('/repository/branches/main')) return json({ commit: { id: 'head1' } });
   if (url.pathname.includes('/repository/files/')) return json({ content: b64('a = 1\n'), encoding: 'base64', last_commit_id: 'c1' });
+  if (url.pathname.endsWith('/git/ref/heads/main')) return json({ object: { sha: 'head1' } });
+  if (url.pathname.endsWith('/git/commits/head1')) return json({ tree: { sha: 't0' } });
+  if (url.pathname.endsWith('/git/trees/t0')) return json({ tree: [] });
   if (url.pathname.endsWith('/contents/x.tf')) return json({ type: 'file', content: b64('a = 1\n'), encoding: 'base64' });
   if (url.pathname.startsWith('/people/')) return json({ status: 'active' });
   if (init.method === 'POST' && url.pathname.endsWith('/merge_requests')) return json({ iid: 3, web_url: 'https://gitlab.example.com/g/r/-/merge_requests/3' });

@@ -288,18 +288,52 @@ export function createGitlabGitOpsProvider(
     };
   };
 
-  /** The mode of an existing file, from the listing of its directory, page by page. */
-  const gitlabMode = async (repo: string, ref: string, path: string): Promise<string> => {
-    const slash = path.lastIndexOf('/');
-    for (let page = 1; page <= 100; page++) {
-      const entries = await req<Array<{ name?: string; mode?: string }>>(`${project(repo)}/repository/tree`, 'repository.tree', {
-        query: { ref, ...(slash < 0 ? {} : { path: path.slice(0, slash) }), per_page: 100, page },
-      });
-      const found = entries.find(e => e.name === path.slice(slash + 1));
-      if (found?.mode) return found.mode;
-      if (entries.length < 100) break;
+  /**
+   * Refuses what would replace or go through a symbolic link. An `update` action keeps the mode of the entry (Gitaly,
+   * internal/gitaly/service/operations/commit_files.go, `applyAction`): on a link, the new content would become the path
+   * it points to. The files API serves a link as that path, which ends with no newline: only such a content has its
+   * directory listed. A new file has every directory on its way looked at. A deletion removes what it names.
+   * Listings (https://docs.gitlab.com/api/repositories/#list-all-repository-trees-in-a-project, `mode`) are read once
+   * per call; `ref` takes a commit id (lib/api/repositories.rb, app/finders/repositories/tree_finder.rb, `commit`).
+   */
+  const refuseGitlabLinks = async (repo: string, ref: string, files: Array<{ path: string; before?: string; after: string | null }>) => {
+    type Entry = { name?: string; mode?: string };
+    const pages = new Map<string, Promise<Entry[]>>();
+    const listed = (dir: string, page: number) => {
+      const key = `${page}/${dir}`;
+      let hit = pages.get(key);
+      if (!hit) {
+        const query = { ref, ...(dir ? { path: dir } : {}), per_page: 100, page };
+        pages.set(key, (hit = req<Entry[]>(`${project(repo)}/repository/tree`, 'repository.tree', { query })));
+      }
+      return hit;
+    };
+    const entryOf = async (path: string) => {
+      const slash = path.lastIndexOf('/');
+      for (let page = 1; page <= 100; page++) {
+        const entries = await listed(path.slice(0, Math.max(slash, 0)), page);
+        const found = entries.find(e => e.name === path.slice(slash + 1));
+        if (found || entries.length < 100) return found;
+      }
+      throw modeUnknown(path, 'GitLab lists more than 10000 entries in its directory');
+    };
+    for (const f of files) {
+      if (f.after === null) continue;
+      if (f.before === undefined) {
+        const names = f.path.split('/').slice(0, -1);
+        for (let depth = 1; depth <= names.length; depth++) {
+          const dir = names.slice(0, depth).join('/');
+          // 404: there is no such directory (GitLab 17.7 and later), so nothing to go through.
+          const entry = await orUndefined(entryOf(dir));
+          if (entry?.mode === '120000') throw symlinkRefused(dir, repo);
+          if (entry?.mode !== '040000') break;
+        }
+      } else if (!f.before.endsWith('\n') && f.before.length <= 4096) {
+        const entry = await entryOf(f.path);
+        if (!entry?.mode) throw modeUnknown(f.path, 'GitLab did not list it in its directory');
+        if (entry.mode === '120000') throw symlinkRefused(f.path, repo);
+      }
     }
-    throw modeUnknown(path, 'GitLab did not list it in its directory');
   };
 
   const mr = (ref: GitOpsChangeRequestRef) =>
@@ -366,7 +400,23 @@ export function createGitlabGitOpsProvider(
     return reading(answer) === 'not_set' ? notMerged('GitLab did not set it') : settle('GitLab did not say');
   };
 
-  return builtIn({
+  type Branch = { commit?: { id?: string; parent_ids?: string[]; message?: string } };
+  const gitlabBranchUrl = (repo: string, name: string) => `${project(repo)}/repository/branches/${encodeURIComponent(name)}`;
+
+  /** Everything read before a write: the commit of the target branch, the files planned on it, the refusals. */
+  const prepare = async (input: GitOpsChangeRequestInput) => {
+    expectedVersions(input, repoPath);
+    const base = input.baseBranch ?? (await defaultBranch(input.repository));
+    // https://docs.gitlab.com/api/branches/#retrieve-a-repository-branch
+    if (base === '.' || base === '..') branchName(base);
+    const head = (await req<Branch>(gitlabBranchUrl(input.repository, base), 'branches.get')).commit?.id;
+    if (!head) throw new GcpCoreError('UPSTREAM_ERROR', `GitLab did not say which commit ${base} is on`);
+    const files = await planAt(input, p => readFileVersion(input.repository, p, head));
+    await refuseGitlabLinks(input.repository, head, files);
+    return { base, head, files };
+  };
+
+  const provider: GcpGitOpsProvider = {
     id: 'gitlab',
     readFileVersion,
     async readFile(repo, path, ref) {
@@ -374,27 +424,12 @@ export function createGitlabGitOpsProvider(
     },
     async openChangeRequest(input) {
       const keep = trusted(input, prefixes);
-      expectedVersions(input, repoPath);
-      const base = input.baseBranch ?? (await defaultBranch(input.repository));
-      const branchUrl = (name: string) => `${project(input.repository)}/repository/branches/${encodeURIComponent(name)}`;
-      type Branch = { commit?: { id?: string; parent_ids?: string[]; message?: string } };
-      // https://docs.gitlab.com/api/branches/#retrieve-a-repository-branch
-      if (base === '.' || base === '..') branchName(base);
-      const head = (await req<Branch>(branchUrl(base), 'branches.get')).commit?.id;
-      if (!head) throw new GcpCoreError('UPSTREAM_ERROR', `GitLab did not say which commit ${base} is on`);
-      const files = await planAt(input, p => readFileVersion(input.repository, p, head));
+      const { base, head, files } = await prepare(input);
+      const branchUrl = (name: string) => gitlabBranchUrl(input.repository, name);
       if (files.length === 0) return { status: 'no_change', files };
       if (options.shadowMode !== false) return { status: 'shadow_skip', files };
       const branch = branchName(input.branch);
       if (await orUndefined(req(branchUrl(branch), 'branches.get'))) throw branchExists(branch, input.repository);
-      // An `update` action keeps the mode of the entry (Gitaly, internal/gitaly/service/operations/commit_files.go,
-      // `applyAction`): on a symbolic link, the new content would become the path it points to. The files API serves a
-      // link as that path, which ends with no newline: only such a content has its directory listed
-      // (https://docs.gitlab.com/api/repositories/#list-all-repository-trees-in-a-project, `mode`).
-      for (const f of files) {
-        if (f.after === null || f.before === undefined || f.before.endsWith('\n') || f.before.length > 4096) continue;
-        if ((await gitlabMode(input.repository, head, f.path)) === '120000') throw symlinkRefused(f.path, input.repository);
-      }
       const mark = callMark();
       const newBranch: NewBranch = {
         name: branch,
@@ -474,7 +509,8 @@ export function createGitlabGitOpsProvider(
       const url = safeLink(p.web_url, options.baseUrl);
       return { state: gitlabState(p.status), ...(url ? { url } : {}), raw: p.status };
     },
-  });
+  };
+  return builtIn(provider, async input => (await prepare(input)).files);
 }
 
 /** Aggregates check runs (https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference). */
@@ -516,13 +552,17 @@ export function createGithubGitOpsProvider(
     return hit;
   };
 
-  const readContent = async (repo: string, path: string, ref?: string) => {
+  /** `links`: a symbolic link the API does not follow is read as the path it holds, for a change to plan on it. */
+  const readContent = async (repo: string, path: string, ref?: string, links = false) => {
     const f = await orUndefined(
-      req<{ type?: string; content?: string; encoding?: string; sha?: string } | unknown[]>(`${repoUrl(repo)}/contents/${encPath(path)}`, 'contents.get', {
+      req<{ type?: string; content?: string; encoding?: string; sha?: string; target?: string } | unknown[]>(`${repoUrl(repo)}/contents/${encPath(path)}`, 'contents.get', {
         query: { ref: ref ?? (await defaultBranch(repo)) },
       }),
     );
     if (!f) return undefined;
+    // A link to a directory or to nothing (https://docs.github.com/en/rest/repos/contents#get-repository-content).
+    const link = f as { type?: string; target?: string; sha?: string };
+    if (links && link.type === 'symlink' && typeof link.target === 'string') return { content: link.target, ...(link.sha ? { version: link.sha } : {}) };
     if (Array.isArray(f) || (f as { type?: string }).type !== 'file') {
       throw new GcpCoreError('INVALID_REQUEST', `${path} is not a file`);
     }
@@ -605,7 +645,66 @@ export function createGithubGitOpsProvider(
     return { autoMerge: 'enabled' };
   };
 
-  return builtIn({
+  const gitRef = (repo: string, name: string) => `${repoUrl(repo)}/git/ref/heads/${name}`;
+  // https://docs.github.com/en/rest/git/refs#get-a-reference
+  const headOf = async (repo: string, name: string) => (await req<{ object?: { sha?: string } }>(gitRef(repo, name), 'git.refs.get')).object?.sha;
+
+  /**
+   * Everything read before a write: the commit of the target branch, the files planned on it and their tree entries.
+   *
+   * A tree entry says its mode, and the contents API gives none (it even answers a symbolic link to a file with that
+   * file): it is read from the trees of the base commit, one level at a time
+   * (https://docs.github.com/en/rest/git/trees#get-a-tree). The executable bit is kept, and nothing is written over or
+   * through a link.
+   */
+  const prepare = async (input: GitOpsChangeRequestInput) => {
+    expectedVersions(input, repoPath);
+    const repo = repoUrl(input.repository);
+    const base = input.baseBranch ?? (await defaultBranch(input.repository));
+    const baseSha = await headOf(input.repository, branchName(base));
+    if (!baseSha) throw new GcpCoreError('UPSTREAM_ERROR', `GitHub did not say which commit ${base} is on`);
+    // Read at the commit the branch is built on (https://docs.github.com/en/rest/repos/contents, `ref`).
+    const files = await planAt(input, p => readContent(input.repository, p, baseSha, true));
+    const entries: Array<Record<string, unknown>> = [];
+    // Read only when a mode is to be looked at.
+    let commit: Promise<{ tree?: { sha?: string } }> | undefined;
+    const treeOfBase = async () => (await (commit ??= req(`${repo}/git/commits/${baseSha}`, 'git.commits.get'))).tree?.sha;
+    type Entries = { tree?: Array<{ path?: string; mode?: string; sha?: string }>; truncated?: boolean };
+    const listings = new Map<string, Promise<Entries>>();
+    const listing = (sha: string) => {
+      let hit = listings.get(sha);
+      if (!hit) listings.set(sha, (hit = req<Entries>(`${repo}/git/trees/${sha}`, 'git.trees.get')));
+      return hit;
+    };
+    /** `itself`: the entry of the file is looked at too, not only the directories on its way. */
+    const modeOf = async (path: string, itself: boolean) => {
+      const names = path.split('/');
+      const depth = names.length - (itself ? 0 : 1);
+      let entry: { mode?: string; sha?: string } | undefined = depth ? { sha: await treeOfBase() } : undefined;
+      for (let i = 0; i < depth && entry?.sha; i++) {
+        const read: Entries = await listing(entry.sha);
+        entry = read.tree?.find(e => e.path === names[i]);
+        if (!entry && read.truncated) throw modeUnknown(path, 'GitHub truncated the listing of its directory');
+        if (entry?.mode === '120000') throw symlinkRefused(names.slice(0, i + 1).join('/'), input.repository);
+        if (i < names.length - 1 && entry?.mode !== '040000') break;
+      }
+      return entry?.mode === '100755' ? '100755' : '100644';
+    };
+    for (const f of files) {
+      if (f.after === null) {
+        await modeOf(f.path, false);
+        entries.push({ path: f.path, mode: '100644', type: 'blob', sha: null });
+      } else if (f.before === undefined) {
+        await modeOf(f.path, false);
+        entries.push({ path: f.path, mode: '100644', type: 'blob', content: f.after });
+      } else {
+        entries.push({ path: f.path, mode: await modeOf(f.path, true), type: 'blob', content: f.after });
+      }
+    }
+    return { base, baseSha, treeOfBase, files, entries };
+  };
+
+  const provider: GcpGitOpsProvider = {
     id: 'github',
     readFile,
     async readFileVersion(repo, path, ref) {
@@ -619,52 +718,16 @@ export function createGithubGitOpsProvider(
     },
     async openChangeRequest(input) {
       const keep = trusted(input, prefixes);
-      expectedVersions(input, repoPath);
       const repo = repoUrl(input.repository);
-      const base = input.baseBranch ?? (await defaultBranch(input.repository));
-      // https://docs.github.com/en/rest/git/refs#get-a-reference
-      const headOf = async (name: string) => (await req<{ object?: { sha?: string } }>(`${repo}/git/ref/heads/${name}`, 'git.refs.get')).object?.sha;
-      const baseSha = await headOf(branchName(base));
-      if (!baseSha) throw new GcpCoreError('UPSTREAM_ERROR', `GitHub did not say which commit ${base} is on`);
-      // Read at the commit the branch is built on (https://docs.github.com/en/rest/repos/contents, `ref`).
-      const files = await planAt(input, p => readContent(input.repository, p, baseSha));
+      const { base, baseSha, treeOfBase, files, entries } = await prepare(input);
       if (files.length === 0) return { status: 'no_change', files };
       if (options.shadowMode !== false) return { status: 'shadow_skip', files };
       const branch = branchName(input.branch);
       if (await orUndefined(req(`${repo}/git/ref/heads/${branch}`, 'git.refs.get'))) throw branchExists(branch, input.repository);
-      const baseCommit = await req<{ tree?: { sha?: string } }>(`${repo}/git/commits/${baseSha}`, 'git.commits.get');
-      // A tree entry says its mode, and the contents API gives none (it even answers a symbolic link to a file with that
-      // file): it is read from the trees of the base commit, one level at a time
-      // (https://docs.github.com/en/rest/git/trees#get-a-tree). The executable bit is kept and a link is refused.
-      type Entries = { tree?: Array<{ path?: string; mode?: string; sha?: string }>; truncated?: boolean };
-      const listings = new Map<string, Promise<Entries>>();
-      const listing = (sha: string) => {
-        let hit = listings.get(sha);
-        if (!hit) listings.set(sha, (hit = req<Entries>(`${repo}/git/trees/${sha}`, 'git.trees.get')));
-        return hit;
-      };
-      const modeOf = async (path: string) => {
-        let entry: { mode?: string; sha?: string } | undefined = { sha: baseCommit.tree?.sha };
-        let walked = '';
-        for (const name of path.split('/')) {
-          if (!entry?.sha) break;
-          const read: Entries = await listing(entry.sha);
-          entry = read.tree?.find(e => e.path === name);
-          walked = walked ? `${walked}/${name}` : name;
-          if (!entry && read.truncated) throw modeUnknown(path, 'GitHub truncated the listing of its directory');
-          if (entry?.mode === '120000') throw symlinkRefused(walked, input.repository);
-        }
-        return entry?.mode === '100755' ? '100755' : '100644';
-      };
-      const entries: Array<Record<string, unknown>> = [];
-      for (const f of files) {
-        if (f.after === null) entries.push({ path: f.path, mode: '100644', type: 'blob', sha: null });
-        else entries.push({ path: f.path, mode: f.before === undefined ? '100644' : await modeOf(f.path), type: 'blob', content: f.after });
-      }
       const tree = await req<{ sha?: string }>(`${repo}/git/trees`, 'git.trees.create', {
         method: 'POST',
         body: {
-          base_tree: baseCommit.tree?.sha,
+          base_tree: await treeOfBase!(),
           tree: entries,
         },
       });
@@ -675,9 +738,9 @@ export function createGithubGitOpsProvider(
       const newBranch: NewBranch = {
         name: branch,
         repository: input.repository,
-        readBase: () => headOf(base),
+        readBase: () => headOf(input.repository, base),
         // The mark is part of the commit, so no other call makes a commit of the same id.
-        look: async () => ((await headOf(branch)) === commit.sha && commit.sha ? 'ours' : 'other'),
+        look: async () => ((await headOf(input.repository, branch)) === commit.sha && commit.sha ? 'ours' : 'other'),
         // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests (`head` is `owner:branch`).
         hasChangeRequest: async () => {
           const open = await req<unknown[]>(`${repo}/pulls`, 'pulls.list', { query: { head: `${input.repository.split('/')[0]}:${branch}`, state: 'open' } });
@@ -751,5 +814,6 @@ export function createGithubGitOpsProvider(
       }
       return { state: githubState(list), url: prUrl ? `${prUrl}/checks` : undefined, raw: list.map(r => r.conclusion ?? r.status).join(',') };
     },
-  });
+  };
+  return builtIn(provider, async input => (await prepare(input)).files);
 }
