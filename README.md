@@ -40,30 +40,31 @@ plugin, the UI kit and the adopter kit are being completed (see [Progress](#prog
 from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
 
 ```text
-7f3f283e21e5932024d295ccae680f09b0152825
+dd90eec3991badb85523fe5c75ecb231d6316e5f
 ```
 
 It is the `<sha>` of [Install the packages](HOW_TO_INTEGRATE.md#3-install-the-packages); the whole playbook is
-[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). With a plugin of the suite, take the gcp-core commit its playbook pins.
+[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). With plugins of the suite, move them and gcp-core together: GCA license manager, Looker core admin and API allowlist
+at their recommended commits pin this one, and an application holds one gcp-core.
 gcp-core starts in **shadow mode**: external writes are audited and skipped until you switch it off.
 
 ## What's new
 
 In the recommended commit:
 
-- **2026-12-25**: a change request is opened only on the files as they were read. A GitOps provider of your own that
-  does not declare `honoursExpectedVersions` loses auto-merge only: gcp-core compares the versions itself
-  ([#115](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/115)).
-- **2026-12-24**: optional auto-merge of a change request, per environment, off by default ([#104](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/104), [#111](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/111)).
-- **2026-12-23**: LDAP and Google Workspace directory sources ([#95](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/95), [#96](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/96)).
-- **2026-12-23**: the UI kit is drawn with `@backstage/ui`, a new peer dependency ([#99](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/99)).
+- **2026-12-25**: the built-in GitOps providers never write through a symbolic link, and their shadow preview reads the
+  target branch: on GitLab the token needs `read_api`
+  ([token rights](HOW_TO_INTEGRATE.md#5-wire), [#123](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/123), [#129](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/129)).
+- **2026-12-25**: `lookupMember` reads one direct membership, with three reads at most ([#128](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/128)).
+- **2026-12-25**: audit rows show local time with its zone, and the _Shadow mode_ badge is a button ([#124](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/124)).
+- **2026-12-25**: a change request is opened only on the files as they were read, and its commit messages end with a
+  `Gcp-Core-Request` line: a rule on commit messages must allow it ([#115](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/115)).
 - **2026-12-22**: before you upgrade from 0.1.0, set `gcpCore.shadowMode: false` on a live deployment, else its Google
   writes stop; an e-mail shared by several catalog users is refused
   ([upgrade note](changelog.d/71-upgrade-0.2.0.md), [#74](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/74), [#87](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/87)).
 
 Changes and upgrade notes: [CHANGELOG.md](CHANGELOG.md), and until the first release the pending entries of
-[changelog.d/](changelog.d/README.md). Newer than the recommended commit, so not in it: the entries of
-[#116](changelog.d/116-gitops-branch-and-mode.md) and [#117](changelog.d/117-gitops-honours-flag.md).
+[changelog.d/](changelog.d/README.md), all of them in the recommended commit.
 
 ## What it changes, concretely
 
