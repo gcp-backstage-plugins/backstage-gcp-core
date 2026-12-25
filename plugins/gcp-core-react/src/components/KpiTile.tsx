@@ -26,18 +26,18 @@ export function KpiTile(props: { label: string; value: ReactNode; hint?: ReactNo
       }}
     >
       <CardBody>
-        {props.status && (
-          // The accent says it to the eye only.
-          <span id={statusId} hidden>
-            Status: {statusLabels[props.status]}
-          </span>
-        )}
         <Text as="div" variant="body-small">
           {props.label}
         </Text>
         <Text as="div" variant={{ initial: 'title-small', sm: 'title-medium' }} style={{ overflowWrap: 'anywhere' }}>
           {props.value}
         </Text>
+        {props.status && (
+          // In words too: the colour of the accent is not enough.
+          <Text as="div" id={statusId} variant="body-x-small">
+            Status: {statusLabels[props.status]}
+          </Text>
+        )}
         {props.hint && (
           <Text as="div" variant="body-x-small">
             {props.hint}
