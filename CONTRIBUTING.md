@@ -33,7 +33,7 @@ file is the way in for everyone. The project is **pre-alpha**: the code is built
    | Job | Checks |
    |---|---|
    | `Repository checks` | markdownlint, actionlint, JSON validity of `.github/*.json`, README standard, diagrams up to date, genericity guard and its tests |
-   | `Node (install, tsc, lint, test, build)` | Node version (`engines`), `yarn install --immutable` (fails if `yarn.lock` is stale, with the cache of `actions/setup-node`), `yarn tsc`, `yarn lint` (with the ADR 0001 import boundaries), `yarn test --coverage` against a PostgreSQL 16 service container (locally `scripts/with-test-postgres.sh` starts a throwaway cluster; without PostgreSQL 16 the step is INCOMPLETE), `yarn build`, `yarn check:generated` |
+   | `Node (install, tsc, lint, test, build)` | Node version (`engines`), `yarn install --immutable` (fails if `yarn.lock` is stale, with the cache of `actions/setup-node`), `yarn tsc`, `yarn lint` (with the ADR 0001 import boundaries), `yarn test --coverage` against a PostgreSQL 16 service container (locally `scripts/with-test-postgres.sh` starts a throwaway cluster; without PostgreSQL 16 the step is INCOMPLETE), `yarn build`, `yarn check:generated`, the release tooling tests and the pack check of the four packages |
 
    `yarn check:generated` runs every root script named `check:generated:<name>`; registered: `check:generated:diagrams`
    (each `.svg` of `docs/diagrams/` is the stamped export of its `.excalidraw` scene; how to regenerate them:
@@ -63,6 +63,8 @@ decision that is hard to reverse (a schema shape, a storage choice, an API contr
 
 ## What a PR must keep true
 
+- A change an adopter would notice in a published package adds a file to [`changelog.d/`](changelog.d/README.md)
+  (releases: [docs/RELEASING.md](docs/RELEASING.md)).
 - The tests pass, and each new test fails without the change.
 - The exported API of the four packages, `templates/`, `HOW_TO_INTEGRATE.md` and `docs/iam-permissions.md` are a
   public contract: changes are backward compatible (new fields optional or with a default, no removed export without

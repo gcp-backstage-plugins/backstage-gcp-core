@@ -43,6 +43,8 @@ export interface GcpCoreSettings {
   };
   itsmMode: ItsmMode;
   gitopsProvider: GitOpsProviderMode;
+  /** `gcpCore.gitops.autoMerge.environments`: where a plugin may ask for auto-merge; empty (default): nowhere. */
+  gitopsAutoMergeEnvironments?: string[];
   directoryMode: DirectoryMode;
   notificationsMode: NotificationMode;
   /** Modes that were not set explicitly and fell back to a simulator or a no-op. */
@@ -92,6 +94,7 @@ export function readGcpCoreSettings(root: Config, options: { nodeEnv?: string } 
     accessResolver: { mode, compositeOf, cacheTtlSeconds: ttl },
     itsmMode: oneOf(c, 'itsm.mode', ITSM_MODES, 'log', defaulted, 'itsm.mode'),
     gitopsProvider: oneOf(c, 'gitops.provider', GITOPS_PROVIDERS, 'simulated', defaulted, 'gitops.provider'),
+    gitopsAutoMergeEnvironments: c?.getOptionalStringArray('gitops.autoMerge.environments') ?? [],
     directoryMode: oneOf(c, 'directory.mode', DIRECTORY_MODES, 'simulated', defaulted, 'directory.mode'),
     notificationsMode: oneOf(c, 'notifications.mode', NOTIFICATION_MODES, 'log', defaulted, 'notifications.mode'),
     defaulted,

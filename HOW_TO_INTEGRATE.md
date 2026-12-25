@@ -59,7 +59,22 @@ Until npm publication (D5), in the adopter's backend and app packages, and the *
 "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=<sha>"
 ```
 
-Use the commit pinned by the suite plugin you install, or the latest commit of `master`.
+Use the commit pinned by the suite plugin you install; alone, the one of [README › Install](README.md#install).
+
+### From the git pin to npm
+
+Only once the packages are on npm (check `npm view @gcp-backstage/backstage-plugin-gcp-core-node versions`; until then
+keep the pin). In one pull request:
+
+1. In each `package.json` that names a gcp-core package, replace the git spec with a range:
+   `"@gcp-backstage/backstage-plugin-gcp-core-node": "^<version>"`. Move all gcp-core packages together.
+2. Remove the gcp-core entries from the root `resolutions`. Keep them while a suite plugin you install still declares a
+   git spec: without them Yarn would install a second copy of gcp-core for that plugin. In that case point them at the
+   npm range instead of the commit, and remove them once every plugin has moved.
+3. `yarn install`, then `yarn why @gcp-backstage/backstage-plugin-gcp-core-node`: one version, from npm.
+
+Before 1.0.0, `^0.3.0` takes `0.3.x` and not `0.4.0`: a new minor version is a change to read in the
+[changelog](CHANGELOG.md) and to take on purpose. Release process: [docs/RELEASING.md](docs/RELEASING.md).
 
 **Screens.** The suite's frontend packages are built on [`@backstage/ui`](https://ui.backstage.io), a peer dependency
 of `gcp-core-react` (`^0.20.0`, the version of Backstage 1.57.4): the app provides the one copy. In both frontend
@@ -99,6 +114,14 @@ for group reads.
   - Call telemetry: every outbound call of gcp-core is recorded (target, operation, origin, duration, outcome; no
     payload) in memory with the 10-day retention, purged every 6 hours. To keep it in PostgreSQL, pass
     `overrides.telemetry: createDatabaseTelemetryRecorder({ knex, table: '<prefix>_call_telemetry' })`.
+  - One direct membership: `gcpCore.clients.cloudIdentityGroups.lookupMember(group, account)` answers `member`,
+    `absent` or `unknown` (`reason`: `denied`, `group_not_found`, `unconfirmed`, `expired`, `unavailable`,
+    `unreadable`) with at most three reads. A 401 or 403 is `unknown` (Cloud Identity can answer 403 for what does not
+    exist too). `absent` needs a 404 on the look-up and one page of the group (1,000 members) that does not hold the
+    account: in a larger group a non-member is always `unknown`, and the plugin lists the group if it must know. A
+    plugin treats `unknown` as no answer, and does not take something away from a person on `absent` alone: an account
+    asked by an alias, or added a moment before, may read `absent`. Check on a real test group what Google answers for a
+    non-member and for an alias: neither is documented. A client you override has the method only if you write it.
   - Audit of gcp-core's own writes (ITSM ticket, notification, GitOps change request, and the write methods of
     `gcpCore.clients`: Cloud Identity `addMember` / `removeMember`, Service Usage `enableService` / `disableService`; SUITE.md §5): every write
     and every shadow skip goes through `shadowWrite()`, and is audited only when you pass an audit log as
@@ -133,6 +156,123 @@ for group reads.
   - Every configured URL must be `https://` without credentials (`http://localhost` is accepted outside
     production); redirects are never followed, so configure the final URL. The shared client refuses any other URL
     at call time too, and `GcpCoreService.http` sends the backend's Google token to `https://*.googleapis.com` only.
+  - **GitOps: what the token needs for the preview of shadow mode.** Planning a change request reads the head of the
+    target branch, the files and the listing of their directories, not the files alone:
+    - GitLab: the scope `read_api`
+      ([access token scopes](https://docs.gitlab.com/security/tokens/access_token_scopes/)). `read_repository` is not
+      enough: it covers the repository files API and Git over HTTPS, not the branches nor the tree.
+    - GitHub: the repository permission **Contents: read** (and **Metadata: read**), for the references, commits, trees
+      and contents
+      ([permissions of fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)).
+    Without it no preview is shown: `openChangeRequest` fails with `FORBIDDEN` (GitHub can answer `NOT_FOUND` for a
+    private repository), while `readFile` may still work. Opening change requests needs write access on top (GitLab
+    `api`; GitHub **Contents** and **Pull requests**: write).
+  - **GitOps: ask what a change request would do, without any write.** `gcpCore.gitops.previewChangeRequest(input)`
+    takes the input of `openChangeRequest` and answers `ready` (with the files), `no_change` or `refused` with a typed
+    `refusal.reason` (`GitOpsRefusalReason`) and the paths it is about. It only reads (GET), whatever the shadow
+    switches and however the service was composed, and answers the same in shadow mode and live. It does not throw for
+    a refusal. It tests the token and the target files, not everything: `notChecked` always holds `write_access` and
+    `repository_rules`, plus `labels` and `auto_merge` when asked. A provider of the adopter without the method leaves
+    it absent (`undefined`): say "not checked" then, never call `openChangeRequest` to find out. One that writes its own
+    preview answers for what it does: gcp-core cannot prove that it only reads.
+    The errors of `openChangeRequest` carry the same value in `details.reason`. A mutation that throws is the one
+    exception: the preview says `mutation_failed` (with the mutation's own reason in `refusal.cause.reason`), and
+    `openChangeRequest` throws the very value the mutation threw, class, message and own `details.reason` included;
+    `mutation_failed` is added only to an error that had none.
+    `not_a_file` covers a directory, a submodule, and a path below a file or a submodule, whether the change writes or
+    deletes, and two new files of one request of which one would have to be a directory (`n` and `n/m`). A request may
+    delete a file or a link and add files below that name. It may not do the reverse (delete every file of a directory
+    and add a file of its name): make two requests. `branch_exists` covers a branch that keeps the new one from being
+    made (`a` when `a/b` is asked), by exact name, case included. GitHub's rate limit answered as 403 is
+    `rate_limited` when the headers say so.
+  - **GitOps: the change is opened on the files as they were read.** The built-in providers resolve the commit of the
+    target branch once, read every file at that commit and create the source branch from it (GitLab `start_sha`, GitHub
+    the parent of the commit), so a merge landing meanwhile is never overwritten. A plugin that decided on an earlier
+    read also says what it read: `version` of `readFileVersion(repository, path, baseBranch)`, given back as
+    `expectedVersions: { [path]: version }`, with `null` for a file that was absent (and every file written must be
+    named, even a new one). If one of them changed, was deleted, renamed or created since, nothing is written and the
+    call fails with `CONFLICT`, `details.reason: 'file_moved'` and `details.paths`: read again and start over. A target
+    branch that moved without touching those files is not a conflict. A branch that already exists is a `CONFLICT` too
+    (`details.reason: 'branch_exists'`) and is never written to nor deleted: give each request its own branch name.
+    **Without `expectedVersions`**, a mutation built from an earlier read (a whole file replaced, say) can undo what was
+    merged since with no conflict: a person has to read the diff, so auto-merge is not asked. A provider you override
+    should give `version`, honour `expectedVersions` itself and then say so (`honoursExpectedVersions: true`). Without
+    that declaration gcp-core compares the versions before calling it (presence only for a file it gives no `version`
+    for), **never asks it for auto-merge** and warns on the result, because a merge between that comparison and the
+    provider's own write is not seen. A plugin reads the same property on `GcpCoreService.gitops`, where it is always a
+    boolean: `false` means auto-merge is not asked, `true` does not by itself mean that it is (see below); absent, with
+    an earlier gcp-core-node, it says nothing.
+    **Symbolic links and modes.** The built-in providers never replace a symbolic link nor write through one: a change
+    of its content (`details.reason: 'symlink'`), or anything under a linked directory (`'linked_directory'`), is
+    refused (`INVALID_REQUEST`, `details.paths` names the link): name the file or directory it points to. A deletion of the link itself removes it, whatever it
+    points to. GitHub keeps the executable bit, and a change is refused when its truncated listing hides the mode of a
+    file. The preview of shadow mode reads the same things and announces the same refusals. On GitLab, a mutation that
+    parses the content (JSON) may fail on a link with its parse error instead; nothing is written there either.
+    A copy of `GcpCoreService.gitops` (`{ ...gitops }`) carries neither `honoursExpectedVersions` nor
+    `previewChangeRequest`: a plugin that builds its own object from the provider forwards both, and only if it leaves
+    `openChangeRequest` as it is.
+    For a new file, GitLab is asked one call per directory level with one entry per listing, whatever the size of the
+    directories; a directory is paged through only to say what stands on the way. GitLab serves a submodule as an empty
+    file, so the directory of a file that reads as empty is listed to tell them apart.
+    **Rules on commit messages.** With the built-in providers every commit message ends with a
+    `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
+    last line, otherwise every change request is refused (nothing unsafe happens).
+    **When a write or the opening of the change request fails** (refused, or its answer lost), the built-in providers
+    delete the branch only with proof: its head is the commit of this very call (each commit message ends with a
+    `Gcp-Core-Request: <random id>` line) and no change request is open on it. Then the same request can be made again.
+    A deletion that gets no answer is looked into before the branch is said to be left, and a branch is said to be gone
+    only while the target branch can still be read (a forge answers 404 to a lost access too).
+    In every other case the branch stays. The error then carries `details.branchLeft` (a forge that cannot be asked is
+    one such case), or is `branch_exists` when the branch holds something else: look at it and its change request before
+    deleting it, or use another name. A forge that applies a write after it was looked at leaves a branch too. A push
+    landing between that look and the deletion is not protected: the deletion does not check the head again.
+  - **What a later merge does.** Once the change request is open, the forge merges it three ways against the target as
+    it is then: changes to other lines are both kept; changes to the same lines are a conflict, which blocks the merge
+    and an auto-merge with it (GitLab: [merge conflicts](https://docs.gitlab.com/user/project/merge_requests/conflicts/);
+    GitHub: [merge conflicts](https://docs.github.com/en/pull-requests/reference/merge-conflicts)). Nothing is undone
+    silently, but a clean merge is not a checked one: two changes to different lines can be wrong together. Where that
+    matters, have the pipeline test the merged result. GitLab: with the **Merge commit** method, turn on
+    [merged results pipelines](https://docs.gitlab.com/ci/pipelines/merged_results_pipelines/) (Premium or Ultimate;
+    this tests the target as it was when the pipeline ran, and
+    [merge trains](https://docs.gitlab.com/ci/pipelines/merge_trains/) test it in merge order). With the semi-linear or
+    fast-forward method, auto-merge is cancelled when the target moves, unless automatic rebase is on, which does not
+    run the pipeline again ([merge methods](https://docs.gitlab.com/user/project/merge_requests/methods/)). GitHub: in
+    the ruleset, require status checks with **Require branches to be up to date before merging**
+    ([rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging)).
+  - **GitOps auto-merge** (off by default). `gcpCore.gitops.autoMerge.environments` lists the environments where a
+    plugin may ask the forge to merge its change request (`autoMerge: true` with `environment`, matched exactly, and
+    `expectedVersions` naming every file written: without it the change request is opened, the forge is not asked and
+    the result says `unsupported_or_blocked` with a warning).
+    **A change may then merge without any human review**: the forge applies its own rules and nothing more. The result
+    says `enabled`, `unsupported_or_blocked` (the change request stays open, with a warning that says why), `unknown`
+    (a merge is in progress, or the forge did not confirm and the state could not be settled: **check the change
+    request**), `already_set` or `already_merged` (somebody else had set auto-merge or merged it: nothing is changed)
+    or `not_allowed` (the switch; the forge is not asked). When the forge does not confirm (no answer, server error),
+    gcp-core cancels the auto-merge and reads the change request again: after a time-out or a server error, the outcome
+    is `unknown` unless the cancellation is confirmed. The audit row carries the same outcome (`executed` for
+    `enabled`). A provider you override must honour the field itself; one that ignores it is reported as
+    `unsupported_or_blocked`. In shadow mode nothing is written.
+    - **`environment` is what the plugin declares**: gcp-core cannot compare it with the files the change touches. Allow
+      an environment only for plugins you trust to declare it truthfully, and let the forge's rules on those paths
+      (code owners, approvals) hold what must be reviewed.
+    - **GitLab** (17.11 or later): the merge request is merged when its merge checks pass (pipeline, approvals,
+      threads…), at once if they already do; with no required approval, nobody has to read it. gcp-core asks only once
+      the merge request has a pipeline (it waits about 10 seconds), so a project without merge request or branch
+      pipelines is never merged automatically.
+      **Requirement: turn on Pipelines must succeed**, and the approval rules you need
+      ([auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)). Without it, a branch pipeline that
+      already succeeded lets GitLab merge before the merge request pipeline exists. GitLab cancels the request when a
+      new commit is pushed to the branch.
+      **Merge trains**: before GitLab 19.1, this API request merges directly, outside the train
+      ([merge a merge request](https://docs.gitlab.com/api/merge_requests/#merge-a-merge-request)); do not list
+      environments of a project that uses merge trains on an older version.
+    - **GitHub**: needs **Allow auto-merge** on the repository, and a **ruleset** on the base branch that requires at
+      least one approval and dismisses stale approvals on push; a classic branch protection rule is not read, so it
+      does not count. An approval is therefore required again after a later commit, but whoever pushed that commit may
+      be the one who approves it: also turn on **Require approval of the most recent reviewable push**
+      ([available rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)).
+      Without that ruleset, or when the pull request can already be merged, it stays open. The merge method asked for is a merge
+      commit: a repository that forbids it keeps the pull request open.
   - ITSM tickets and GitOps change requests: the fields a plugin sets itself (`plugin`, `action`, `projectId`,
     `actorEmail`, and the optional `projectId` of a change request) must have a strict format (kebab-case plugin id,
     dotted action, Google Cloud project id, normalised e-mail); they are written byte for byte (project ids such as
@@ -164,7 +304,8 @@ for group reads.
     (summary, details, title, description, commit message) is cut to its length cap, then neutralised so that no
     forge or tracker acts on it; those trusted values and ISO dates inside it stay intact. No line of a change request
     title, description or commit message reads as a git trailer, since a merge commit can carry it (a title such as
-    `feat: x` gets a zero-width space before it); ticket text keeps its `key: value` lines.
+    `feat: x` gets a zero-width space before it), except the `Gcp-Core-Request` line gcp-core adds to its commits;
+    ticket text keeps its `key: value` lines.
   - ITSM `webhook`: a JSON `POST` of the event with a `timestamp`; with `itsm.webhook.secret`, the headers
     `X-Gcp-Core-Timestamp` (Unix seconds) and `X-Gcp-Core-Signature: sha256=<hex HMAC-SHA256 of "<timestamp>.<body>">`.
     The receiver recomputes the signature over the raw body and rejects an old timestamp. In shadow mode no ticket
@@ -187,8 +328,21 @@ for group reads.
     e-mail claimed by several entities (it reaches nobody and the directory says `unknown`), but it cannot tell the
     only claimant from an impostor: allow `User` entities only from your organization sync (catalog rules,
     `catalog.rules`), as for `trustCatalogGroups`, or use `smtp`.
+  - **Users and groups in the catalog are yours to provide.** gcp-core and the suite plugins import no user and no
+    group: fill the catalog with `User` and `Group` entities with your own entity provider (or the Backstage one for
+    your identity provider). Each user needs a `spec.profile.email` that no other `User` entity carries. An e-mail
+    claimed by two `User` entities is refused as ambiguous: the signed-in user's calls are refused
+    (`UNAUTHENTICATED`), and the `catalog` directory does not know that person.
+  - **Directory `catalog` is a degraded mode**, not a source of truth about people. A user it finds is always
+    `active`, so it never reports a leaver. A user it does not find (removed from the catalog, no e-mail, an
+    ambiguous e-mail, an e-mail outside the suite's e-mail format described above) is `unknown`, never `inactive`; a
+    plugin may still read "not found" as a departure. In this mode a suite plugin only flags such a person and an
+    administrator decides: automatic revocation needs `http`, `ldap` or `google-workspace`. Attributes
+    come from the entity's `metadata.labels`, so they are limited to what a label can hold
+    ([descriptor format](https://backstage.io/docs/features/software-catalog/descriptor-format#labels-optional)). If
+    eligibility or leaver detection matters, use `http`, `ldap` or `google-workspace`.
   - Directory `http`: a URL template with `{email}`, bearer, header or OAuth2 client-credentials auth, `fields`
-    (dotted paths) and an optional `managerLookup`; `catalog` reads `User` entities. The status at `fields.active`
+    (dotted paths) and an optional `managerLookup`; `catalog` reads `User` entities (above). The status at `fields.active`
     is `active` when it is in `activeValues` (default `true`, `active`, `ACTIVE`, `1`), `inactive` when it is in
     `inactiveValues` (default `false`, `inactive`, `INACTIVE`, `0`), and `unknown` otherwise: only a value you list
     can make a person purgeable, so list your directory's leaver values (e.g. `terminated`) in `inactiveValues`.

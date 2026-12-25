@@ -10,3 +10,11 @@ export const statusTones: Record<RagStatus, { fg: string; bg: string }> = {
   green: { fg: '--bui-positive-fg-subdued', bg: '--bui-positive-bg-subdued' },
   grey: { fg: '--bui-fg-primary', bg: '--bui-bg-neutral-2' },
 };
+
+/** The word of each status, for what would otherwise be said by its colour only. */
+export const statusLabels: Record<RagStatus, string> = {
+  red: 'Red',
+  amber: 'Amber',
+  green: 'Green',
+  grey: 'Unknown',
+};

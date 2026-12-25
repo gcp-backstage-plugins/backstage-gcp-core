@@ -34,6 +34,38 @@ that everything runs with zero cloud in development. Adopters replace any part (
 by overriding the service factory, without forking. Status: **pre-alpha**, the REST
 plugin, the UI kit and the adopter kit are being completed (see [Progress](#progress)).
 
+## Install
+
+**Needs** Backstage 1.57 or compatible (New Backend System), PostgreSQL, Yarn 4 and Node 24 or 26. The packages come
+from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
+
+```text
+dd90eec3991badb85523fe5c75ecb231d6316e5f
+```
+
+It is the `<sha>` of [Install the packages](HOW_TO_INTEGRATE.md#3-install-the-packages); the whole playbook is
+[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). With plugins of the suite, move them and gcp-core together: GCA license manager, Looker core admin and API allowlist
+at their recommended commits pin this one, and an application holds one gcp-core.
+gcp-core starts in **shadow mode**: external writes are audited and skipped until you switch it off.
+
+## What's new
+
+In the recommended commit:
+
+- **2026-12-25**: the built-in GitOps providers never write through a symbolic link, and their shadow preview reads the
+  target branch: on GitLab the token needs `read_api`
+  ([token rights](HOW_TO_INTEGRATE.md#5-wire), [#123](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/123), [#129](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/129)).
+- **2026-12-25**: `lookupMember` reads one direct membership, with three reads at most ([#128](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/128)).
+- **2026-12-25**: audit rows show local time with its zone, and the _Shadow mode_ badge is a button ([#124](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/124)).
+- **2026-12-25**: a change request is opened only on the files as they were read, and its commit messages end with a
+  `Gcp-Core-Request` line: a rule on commit messages must allow it ([#115](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/115)).
+- **2026-12-22**: before you upgrade from 0.1.0, set `gcpCore.shadowMode: false` on a live deployment, else its Google
+  writes stop; an e-mail shared by several catalog users is refused
+  ([upgrade note](changelog.d/71-upgrade-0.2.0.md), [#74](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/74), [#87](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/87)).
+
+Changes and upgrade notes: [CHANGELOG.md](CHANGELOG.md), and until the first release the pending entries of
+[changelog.d/](changelog.d/README.md), all of them in the recommended commit.
+
 ## What it changes, concretely
 
 What the code does today, in pre-alpha; what is left is in [Progress](#progress).
@@ -80,7 +112,7 @@ simulated or only logs: no cloud, and nothing leaves. In production a missing mo
 | `@gcp-backstage/backstage-plugin-gcp-core-common` | isomorphic | types, access levels, `gcp.core.*` permissions, error envelope, redaction, CSV sanitizer, Zod contracts |
 | `@gcp-backstage/backstage-plugin-gcp-core-node` | backend library | `gcpCoreServiceRef`, resolvers, clients and their simulated twins, helpers |
 | `@gcp-backstage/backstage-plugin-gcp-core-backend` | backend plugin (optional) | REST `/api/gcp-core/v1`: health, my projects |
-| `@gcp-backstage/backstage-plugin-gcp-core-react` | frontend library | `ProjectPicker`, `KpiTile`, `AuditLogTable`, `StatusChip`, `CsvExportButton`, theme tokens |
+| `@gcp-backstage/backstage-plugin-gcp-core-react` | frontend library | `ProjectPicker`, `KpiTile`, `AuditLogTable`, `StatusChip`, `CsvExportButton`, `RequiredSelect`, `BreakableText`, theme tokens |
 
 Around the packages:
 
@@ -111,24 +143,7 @@ Diagram sources and how to regenerate them: [docs/diagrams/README.md](docs/diagr
 
 States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 shipped.
 
-## Quick start
-
-**Not on npm yet** (operator decision D5). Use the packages from another repository as Yarn 4 git dependencies pinned
-to a commit, in the workspace that uses them **and** in the root `resolutions` (ADR 0004):
-
-```json
-{
-  "dependencies": {
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=<sha>"
-  },
-  "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=<sha>",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=<sha>"
-  }
-}
-```
-
-Then, in a backend plugin:
+## Use it in a backend plugin
 
 ```ts
 import { gcpCoreServiceRef, shadowWrite } from '@gcp-backstage/backstage-plugin-gcp-core-node';
@@ -146,19 +161,8 @@ env.registerInit({
 });
 ```
 
-With no `gcpCore` configuration everything is simulated. Every key: [`templates/app-config.example.yaml`](templates/app-config.example.yaml);
-installing in a company: [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md).
-
-Working on this repository (Node `^24.15.0 || ^26.13.0`, Yarn from `.yarn/releases`, PostgreSQL 16 for the
-integration tests):
-
-```bash
-git clone git@github.com:gcp-backstage-plugins/backstage-gcp-core.git && cd backstage-gcp-core
-# or over HTTPS: git clone https://github.com/gcp-backstage-plugins/backstage-gcp-core.git
-yarn install --immutable && yarn tsc && yarn lint && yarn build
-bash scripts/with-test-postgres.sh yarn test   # throwaway PostgreSQL 16 cluster for the integration tests
-bash scripts/local-check.sh                    # the same checks as CI
-```
+With no `gcpCore` configuration everything is simulated. Every key:
+[`templates/app-config.example.yaml`](templates/app-config.example.yaml). To work on this repository: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Configuration
 
@@ -190,7 +194,7 @@ backstage.json      — the Backstage release the workspace is pinned to
 package.json        — yarn workspace root and its scripts
 tsconfig.json       — shared TypeScript configuration
 yarn.lock           — pinned dependency tree
-scripts/            — local-check.sh (the CI replay), genericity guard, generated-file and import-boundary checks
+scripts/            — local-check.sh (the CI replay), genericity guard, generated-file and import-boundary checks, release tooling
 .github/            — CI and harness workflows, issue and PR templates, labels, repository settings
 .harness/           — vendored Belayline harness (do not edit)
 .claude/            — agents and skills of the harness for Claude Code

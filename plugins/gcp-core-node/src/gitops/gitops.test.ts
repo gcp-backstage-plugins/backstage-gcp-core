@@ -84,7 +84,7 @@ describe('simulated GitOps file versions', () => {
   it('gives each file the SHA of the last commit that changed it', async () => {
     const g = createSimulatedGitOpsProvider({ files: { 'org/iac': { 'a.json': '{}', 'b.json': '[]' } } });
     const a0 = await g.readFileVersion('org/iac', 'a.json');
-    expect(a0).toEqual({ content: '{}', commitSha: expect.stringMatching(/^[0-9a-f]{40}$/) });
+    expect(a0).toEqual({ content: '{}', commitSha: expect.stringMatching(/^[0-9a-f]{40}$/), version: expect.stringMatching(/^[0-9a-f]{40}$/) });
     expect((await g.readFileVersion('org/iac', 'b.json'))!.commitSha).toBe(a0!.commitSha);
     const r = await g.openChangeRequest({
       repository: 'org/iac',

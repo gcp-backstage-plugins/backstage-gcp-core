@@ -88,6 +88,8 @@ gcpCore:
     baseUrl: https://gitlab.example.com
     token: ${GITOPS_TOKEN}
     defaultBranch: main
+    # autoMerge: # off by default; a change may then merge without any human review (HOW_TO_INTEGRATE.md)
+    #   environments: [dev]
   directory:
     mode: catalog # catalog | http | google-workspace | ldap | simulated
     ldap: # LDAPS or StartTLS only, certificate always verified

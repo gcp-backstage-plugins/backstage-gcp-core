@@ -76,3 +76,13 @@ url-host  plugins/gcp-core-common/src/redactAt2143088.testUtils.ts  www.unicode.
 url-host  plugins/gcp-core-common/src/redactAt2143088.testUtils.ts  www.iana.org  # verbatim test copy of credentialPairs.ts on master at 2143088: same citation (IANA auth scheme registry)
 url-host  .github/workflows/ci.yml  github.com/rhysd  # pinned actionlint release binary (GitHub Releases, sha256 verified), replaces the Docker Hub image
 url-host  .github/workflows/ci.yml  cloud.google.com  # Google's Docker Hub pull-through cache (mirror.gcr.io), documented there
+url-host  plugins/*/LICENSE  www.apache.org  # the Apache License 2.0 text shipped in each package
+url-host  .github/workflows/release.yml  docs.npmjs.com  # npm official documentation cited as the source
+url-host  docs/RELEASING.md  docs.npmjs.com  # npm official documentation cited as the source
+url-host  docs/RELEASING.md  semver.org  # the semantic versioning specification
+url-host  docs/RELEASING.md  registry.npmjs.org  # the public npm registry, what the operator must see configured
+url-host  docs/adr/0006-releases.md  docs.npmjs.com  # npm official documentation cited as the source
+url-host  scripts/release/publish.cjs  docs.npmjs.com  # npm official documentation cited as the source
+url-host  scripts/release/publish.cjs  registry.npmjs.org  # the public npm registry, the only publication target
+url-host  scripts/release/testing.cjs  github.com/example  # fixture repository of the release tooling tests
+url-host  scripts/release/release.test.cjs  github.com/example  # fixture repository of the release tooling tests

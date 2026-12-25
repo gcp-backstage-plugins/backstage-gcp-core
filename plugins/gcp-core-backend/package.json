@@ -8,6 +8,10 @@
     "url": "https://github.com/gcp-backstage-plugins/backstage-gcp-core",
     "directory": "plugins/gcp-core-backend"
   },
+  "homepage": "https://github.com/gcp-backstage-plugins/backstage-gcp-core/tree/master/plugins/gcp-core-backend#readme",
+  "bugs": {
+    "url": "https://github.com/gcp-backstage-plugins/backstage-gcp-core/issues"
+  },
   "main": "src/index.ts",
   "types": "src/index.ts",
   "publishConfig": {
@@ -26,7 +30,8 @@
     ]
   },
   "files": [
-    "dist"
+    "dist",
+    "NOTICE"
   ],
   "scripts": {
     "build": "backstage-cli package build",
@@ -34,7 +39,9 @@
     "test": "backstage-cli package test",
     "clean": "backstage-cli package clean",
     "prepack": "node ../../scripts/prepack-git.cjs",
-    "postpack": "backstage-cli package postpack"
+    "postpack": "backstage-cli package postpack",
+    "prepublish": "node ../../scripts/release/refuse-publish.cjs",
+    "prepublishOnly": "node ../../scripts/release/refuse-publish.cjs"
   },
   "dependencies": {
     "@backstage/backend-plugin-api": "^1.12.0",
