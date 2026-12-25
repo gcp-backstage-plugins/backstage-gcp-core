@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { GitOpsChangeRequestRef, PipelineStatus } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import { GcpCoreError, type GitOpsChangeRequestRef, type PipelineStatus } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { planMutations } from './mutations';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
+import { assertNotMoved, blobVersion, branchExists, builtIn, expectedVersions, UNVERSIONED, versioned } from './versions';
+import { repoPath } from './real';
 
 /** Seed files and shadow mode of the simulated GitOps provider. */
 export interface SimulatedGitOpsOptions {
@@ -13,13 +15,14 @@ export interface SimulatedGitOpsOptions {
 
 /**
  * In-memory GitOps provider: change requests are numbered 1, 2…; their pipeline is `success` and they stay `open`
- * until `merge(ref)` applies them to the default branch as one commit (fake SHA `sha1("<repo>:<n>")`). Deterministic, no network.
+ * until `merge(ref)` applies them to the default branch as one commit (fake SHA `sha1("<repo>:<n>")`), or refuses with
+ * CONFLICT when one of its files changed since the change request was opened. Deterministic, no network.
  */
 export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = {}) {
   const baseUrl = options.baseUrl ?? 'https://git.example.com';
   const repos = new Map<string, Map<string, string>>();
   for (const [repo, files] of Object.entries(options.files ?? {})) repos.set(repo, new Map(Object.entries(files)));
-  const changes = new Map<string, { state: 'open' | 'merged' | 'closed'; repo: string; files: Array<{ path: string; after: string | null }> }>();
+  const changes = new Map<string, { state: 'open' | 'merged' | 'closed'; repo: string; files: Array<{ path: string; before?: string; after: string | null }> }>();
   const branches = new Set<string>();
   let counter = 0;
   // Deterministic fake commit SHAs: sha1("<repo>:<n>"), commit 0 = the seed files.
@@ -41,14 +44,18 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
     async readFileVersion(repository, path) {
       const content = repos.get(repository)?.get(path);
       if (content === undefined) return undefined;
-      return { content, commitSha: lastCommit.get(`${repository}#${path}`) ?? commitSha(repository, 0) };
+      return { content, commitSha: lastCommit.get(`${repository}#${path}`) ?? commitSha(repository, 0), version: blobVersion(content) };
     },
     async openChangeRequest(input) {
+      await assertNotMoved(expectedVersions(input, repoPath), async p => (await provider.readFileVersion(input.repository, p))?.version ?? null);
       const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p));
       if (files.length === 0) return { status: 'no_change', files };
       if ((options.shadowMode ?? false) !== false) return { status: 'shadow_skip', files };
+      const autoMerge = versioned(input)
+        ? { autoMerge: 'enabled' as const }
+        : { autoMerge: 'unsupported_or_blocked' as const, warnings: [UNVERSIONED] };
       const branchKey = `${input.repository}#${input.branch}`;
-      if (branches.has(branchKey)) throw new Error(`Branch ${input.branch} already exists in ${input.repository}`);
+      if (branches.has(branchKey)) throw branchExists(input.branch, input.repository);
       branches.add(branchKey);
       provider.requests.push(input);
       const id = String(++counter);
@@ -56,7 +63,7 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       return {
         status: 'opened',
         files,
-        ...(input.autoMerge === true ? { autoMerge: 'enabled' as const } : {}),
+        ...(input.autoMerge === true ? autoMerge : {}),
         changeRequest: {
           repository: input.repository,
           id,
@@ -76,6 +83,11 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       if (!change || change.state !== 'open') throw new Error(`Change request ${ref.id} is not open`);
       const repo = repos.get(change.repo) ?? new Map<string, string>();
       repos.set(change.repo, repo);
+      // A forge would report a conflict: the change was built on contents that are no longer there.
+      const moved = change.files.filter(f => repo.get(f.path) !== f.before).map(f => f.path);
+      if (moved.length > 0) {
+        throw new GcpCoreError('CONFLICT', `Change request ${ref.id} conflicts with what was merged since: ${moved.join(', ')}`, { reason: 'file_moved', paths: moved });
+      }
       const n = (commits.get(change.repo) ?? 0) + 1;
       commits.set(change.repo, n);
       for (const f of change.files) {
@@ -90,5 +102,5 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       if (change) change.state = 'closed';
     },
   };
-  return provider;
+  return builtIn(provider);
 }
