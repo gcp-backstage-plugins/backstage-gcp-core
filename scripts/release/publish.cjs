@@ -62,6 +62,9 @@ function compareVersions(a, b) {
 /** The registry's document of a package, or undefined when absent. Any other answer than 200 or 404 throws. */
 async function lookup(registry, name, fetchImpl = fetch) {
   const url = new URL(name.replace('/', '%2f'), registry);
+  // registry.npmjs.org serves a document from its cache for 300 seconds, whatever the request headers say; with
+  // `write=true`, which `npm deprecate` reads with, it does not.
+  url.searchParams.set('write', 'true');
   const response = await fetchImpl(url, { headers: { accept: 'application/json', 'cache-control': 'no-cache' } });
   if (response.status === 404) return undefined;
   if (!response.ok) throw new Error(`cannot read ${name} on the registry: HTTP ${response.status}`);
@@ -76,9 +79,9 @@ const integrityOf = (document, version) => {
 /** Integrity of name@version on the registry, or undefined when absent. */
 const published = async (registry, name, version, fetchImpl) => integrityOf(await lookup(registry, name, fetchImpl), version);
 
-const runNpm = (args, options) =>
+const runNpm = (args, options, bin = 'npm') =>
   new Promise(resolve => {
-    const child = spawn('npm', args, { ...options, stdio: 'inherit' });
+    const child = spawn(bin, args, { ...options, stdio: 'inherit' });
     child.on('error', () => resolve(1));
     child.on('close', code => resolve(code ?? 1));
   });
