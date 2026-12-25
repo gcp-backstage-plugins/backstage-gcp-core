@@ -23,6 +23,7 @@ const memoryAudit = () => {
 const answer = (url: string, fallback: object) => {
   if (url.includes('groups:lookup')) return { name: 'groups/g1' };
   if (url.includes('memberships:lookup')) return { name: 'groups/g1/memberships/m1' };
+  if (url.endsWith('/memberships/m1')) return { name: 'groups/g1/memberships/m1', roles: [{ name: 'MEMBER' }] };
   return fallback;
 };
 
@@ -314,7 +315,7 @@ describe('class guard: every method of every client is classified', () => {
   // Read-only by contract: listing, getting, searching; BigQueryReader.query is a parameterised read (it is capped by
   // maximumBytesBilled and the reader contract takes no DML).
   const reads: Record<string, string[]> = {
-    cloudIdentityGroups: ['listMembers', 'listUserGroups', 'isMember'],
+    cloudIdentityGroups: ['listMembers', 'listUserGroups', 'isMember', 'lookupMember'],
     serviceUsage: ['listEnabledServices', 'getServiceState'],
     cloudAsset: ['searchAllIamPolicies', 'searchAllResources'],
     bigQuery: ['query'],
@@ -327,5 +328,19 @@ describe('class guard: every method of every client is classified', () => {
       .sort();
     const classified = [...(reads[name] ?? []), ...Object.keys(CLIENT_WRITE_METHODS[name as keyof typeof CLIENT_WRITE_METHODS] ?? {})].sort();
     expect(methods).toEqual(classified);
+  });
+});
+
+describe('the membership look-up through the service', () => {
+  it('is a read: it goes to Google in shadow mode, and an override without it stays without it', async () => {
+    const google = readOnlyGoogle();
+    const { core, rows } = build({ shadowMode: true }, { fetch: google.fetch });
+    expect(await core.clients.cloudIdentityGroups.lookupMember!('team@example.com', 'alice@example.com')).toEqual({ status: 'member' });
+    expect(google.calls).toHaveLength(3);
+    expect(rows).toEqual([]);
+
+    const { lookupMember: _without, ...older } = createSimulatedCloudIdentityGroupsClient();
+    const overridden = build({}, { overrides: { clients: { cloudIdentityGroups: older } } });
+    expect(overridden.core.clients.cloudIdentityGroups.lookupMember).toBeUndefined();
   });
 });

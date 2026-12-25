@@ -21,6 +21,34 @@ describe('simulated Cloud Identity groups', () => {
   });
 });
 
+describe('simulated Cloud Identity: look-up of one direct membership', () => {
+  const groups = { 'outer@example.com': ['inner@example.com'], 'inner@example.com': ['Alice@example.com'] };
+
+  it('member, or absent from the direct members of a group it knows', async () => {
+    const c = createSimulatedCloudIdentityGroupsClient(groups);
+    expect(await c.lookupMember('Inner@example.com', 'alice@Example.com')).toEqual({ status: 'member' });
+    // Nested: a member of a member is no direct member.
+    expect(await c.lookupMember('outer@example.com', 'alice@example.com')).toEqual({ status: 'absent' });
+    await c.removeMember('inner@example.com', 'alice@example.com');
+    expect(await c.lookupMember('inner@example.com', 'alice@example.com')).toEqual({ status: 'absent' });
+  });
+
+  it('refuses a value that is no e-mail address, as the Google client does', async () => {
+    const c = createSimulatedCloudIdentityGroupsClient(groups);
+    for (const bad of ["x'@example.com", 'alice', '']) {
+      await expect(c.lookupMember('inner@example.com', bad)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+      await expect(c.lookupMember(bad, 'alice@example.com')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+  });
+
+  it('unknown, never absent, for a group it does not know or one the test denies', async () => {
+    const c = createSimulatedCloudIdentityGroupsClient(groups);
+    expect(await c.lookupMember('nobody@example.com', 'alice@example.com')).toEqual({ status: 'unknown', reason: 'group_not_found' });
+    c.denied.add('inner@example.com');
+    expect(await c.lookupMember('inner@example.com', 'alice@example.com')).toEqual({ status: 'unknown', reason: 'denied' });
+  });
+});
+
 describe('simulated Service Usage', () => {
   it('enables and disables services', async () => {
     const c = createSimulatedServiceUsageClient({ p: ['b.googleapis.com'] });
