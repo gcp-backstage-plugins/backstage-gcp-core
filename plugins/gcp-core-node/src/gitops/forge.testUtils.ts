@@ -105,7 +105,7 @@ export function createGitRepo(files: Record<string, string>) {
 }
 export type GitRepo = ReturnType<typeof createGitRepo>;
 
-type Hooked = 'lose' | { status: number; json?: unknown } | undefined | void;
+type Hooked = 'lose' | { status: number; json?: unknown; headers?: Record<string, string> } | undefined | void;
 /** Runs before a request is served; `lose`: the request is served, then its answer never arrives. */
 export type Hook = (call: string) => Hooked | Promise<Hooked>;
 
@@ -116,7 +116,7 @@ export interface Seen {
   body: any;
 }
 
-type Answer = { status?: number; json?: unknown };
+type Answer = { status?: number; json?: unknown; headers?: Record<string, string> };
 
 function fakeHost(serve: (method: string, path: string, url: URL, body: any) => Answer) {
   const seen: Seen[] = [];
@@ -130,7 +130,7 @@ function fakeHost(serve: (method: string, path: string, url: URL, body: any) => 
     if (hooked === 'lose') throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
     const status = r.status ?? 200;
     const text = r.json === undefined ? '' : JSON.stringify(r.json);
-    return { status, ok: status < 300, text: async () => text };
+    return { status, ok: status < 300, text: async () => text, headers: { get: (name: string) => r.headers?.[name] ?? null } };
   };
   return { fetch, seen, state };
 }
@@ -149,6 +149,8 @@ export function fakeGitlab(repo: GitRepo) {
     if (method === 'GET' && path.startsWith(`${P}/repository/files/`)) {
       const file = decodeURIComponent(path.slice(`${P}/repository/files/`.length));
       const ref = url.searchParams.get('ref')!;
+      // A directory is no file of this API.
+      if (repo.modeOf(ref, file) === '040000') return { status: 404 };
       // A symbolic link is served as its own blob: the path it points to.
       const content = repo.read(ref, file);
       if (content === undefined) return { status: 404 };
@@ -209,6 +211,7 @@ export function fakeGithub(repo: GitRepo) {
     if (method === 'GET' && path.startsWith(`${R}/contents/`)) {
       const file = decodeURIComponent(path.slice(`${R}/contents/`.length));
       const ref = url.searchParams.get('ref')!;
+      if (repo.modeOf(ref, file) === '040000') return { json: [] };
       let content = repo.read(ref, file);
       if (content === undefined) return { status: 404 };
       // A symbolic link to a file is answered with that file, any other link with the link itself

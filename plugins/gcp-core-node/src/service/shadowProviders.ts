@@ -3,7 +3,8 @@ import { GcpCoreError, GitOpsChangeResult, safeErrorSummary } from '@gcp-backsta
 import type { CloudIdentityGroupsClient, ServiceUsageClient } from '../clients';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from '../gitops';
 import { planMutations } from '../gitops/mutations';
-import { repoPath } from '../gitops/real';
+import { repoPath } from '../gitops/plan';
+import { previewOfReads } from '../gitops/refusals';
 import { assertNotMoved, expectedVersions, honoursVersions, previewOf, UNCHECKED, UNVERSIONED, versioned } from '../gitops/versions';
 import type { AuditLog } from '../helpers/audit';
 import { insideShadowWrite, isAuditAfterWriteError, shadowWrite } from '../helpers/shadowWrite';
@@ -99,6 +100,12 @@ export function shadowNotificationProvider(provider: NotificationProvider, ctx: 
   };
 }
 
+/** The request as it was made: the caller may reuse or change its object while a call runs. */
+const copyOf = (request: GitOpsChangeRequestInput): GitOpsChangeRequestInput => ({
+  ...request,
+  ...(request.expectedVersions ? { expectedVersions: structuredClone(request.expectedVersions) } : {}),
+});
+
 /**
  * Compares the files the caller read with what the provider reads now. A file the provider gives no `version` for
  * cannot be compared, only its presence when the caller says it was absent.
@@ -127,8 +134,7 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
     getChangeRequestState: ref => provider.getChangeRequestState(ref),
     getPipelineStatus: ref => provider.getPipelineStatus(ref),
     async openChangeRequest(request) {
-      // The request as it was made: the caller may reuse or change its object while this runs.
-      const input = { ...request, ...(request.expectedVersions ? { expectedVersions: structuredClone(request.expectedVersions) } : {}) };
+      const input = copyOf(request);
       const asked = input.autoMerge === true;
       const environments = Array.isArray(ctx.autoMergeEnvironments) ? ctx.autoMergeEnvironments : [];
       const allowed = asked && input.environment !== undefined && environments.includes(input.environment);
@@ -187,6 +193,25 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
       return { status: 'shadow_skip', files, ...refused };
     },
   };
+  // A preview writes nothing, so no switch is looked at. Absent when the provider has none: never made up from
+  // `openChangeRequest`.
+  const preview = provider.previewChangeRequest?.bind(provider);
+  if (preview) {
+    Object.defineProperty(wrapped, 'previewChangeRequest', {
+      async value(request: GitOpsChangeRequestInput) {
+        const input = copyOf(request);
+        // The versions a provider may ignore are compared here, as before a write.
+        if (!honoursVersions(provider)) {
+          const moved = await previewOfReads(input, async () => {
+            await assertStillAsRead(provider, input);
+            return [];
+          });
+          if (moved.status === 'refused') return moved;
+        }
+        return preview(input);
+      },
+    });
+  }
   // What the plugins see of the rule above (`unchecked`): read at each access, as the rule is at each call. Not
   // enumerable, so that a copy which replaces `openChangeRequest` does not carry the answer of this provider.
   return Object.defineProperty(wrapped, 'honoursExpectedVersions', { get: () => honoursVersions(provider) });

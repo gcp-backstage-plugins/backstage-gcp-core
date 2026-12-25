@@ -417,7 +417,7 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
   describe('under a symbolic link to a directory', () => {
     const DIR_LINK = 'linked';
     beforeEach(() => repo.symlink('main', DIR_LINK, 'env'));
-    const refusal = { code: 'INVALID_REQUEST', details: { reason: 'symlink', paths: [DIR_LINK] } };
+    const refusal = { code: 'INVALID_REQUEST', details: { reason: 'linked_directory', paths: [DIR_LINK] } };
 
     it.each(['linked/new.txt', 'linked/deeper/new.txt'])('a new file (%s) is refused, nothing written', async path => {
       const g = setup();
@@ -552,7 +552,7 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
       // The contents API follows the linked directory here.
       g.state.hook = call =>
         call.endsWith('/contents/linked/apis.txt') ? { status: 200, json: { type: 'file', encoding: 'base64', content: 'eA==', sha: 'a'.repeat(40) } } : undefined;
-      await expect(g.provider.openChangeRequest(input([deleteFileMutation('linked/apis.txt')]))).rejects.toMatchObject({ details: { reason: 'symlink' } });
+      await expect(g.provider.openChangeRequest(input([deleteFileMutation('linked/apis.txt')]))).rejects.toMatchObject({ details: { reason: 'linked_directory' } });
       expect(writes(g.seen)).toEqual([]);
     });
   }
@@ -603,10 +603,13 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
       expect(writes(g.seen)).toEqual([]);
     });
 
-    it('files that end with a newline, and new files at the root, ask for no listing', async () => {
+    // A new file has its directory listed: the files API has no file at a directory either.
+    it('files that end with a newline ask for no listing, a new one asks for that of its directory', async () => {
       const g = setup();
-      await g.provider.openChangeRequest(input([addApi('y'), replaceFileMutation('new.txt', 'n')]));
+      await g.provider.openChangeRequest(input([addApi('y')]));
       expect(g.seen.filter(s => s.path.endsWith('/repository/tree'))).toEqual([]);
+      await g.provider.openChangeRequest(input([replaceFileMutation('new.txt', 'n')], { branch: 'gcp-core/change-2' }));
+      expect(g.seen.filter(s => s.path.endsWith('/repository/tree')).map(s => s.query.path)).toEqual([undefined]);
     });
   }
 

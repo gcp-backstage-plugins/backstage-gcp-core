@@ -93,7 +93,12 @@ describe('GitLab GitOps provider', () => {
       url.pathname.endsWith('/repository/branches/gcp-core%2Fchange-1') ? { json: { name: 'x' } } : route(m, url, undefined),
     );
     const shadow = createGitlabGitOpsProvider({ baseUrl: 'https://gitlab.example.com', token: 't', shadowMode: true, fetch });
-    expect((await shadow.openChangeRequest({ ...input, mutations: [replaceFileMutation('env/new.txt', 'n')] })).status).toBe('shadow_skip');
+    // Shadow mode says what live would refuse, the branch that exists included.
+    await expect(shadow.openChangeRequest({ ...input, mutations: [replaceFileMutation('env/new.txt', 'n')] })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      details: { reason: 'branch_exists' },
+    });
+    expect((await shadow.openChangeRequest({ ...input, branch: 'gcp-core/change-2', mutations: [replaceFileMutation('env/new.txt', 'n')] })).status).toBe('shadow_skip');
     const live = createGitlabGitOpsProvider({ baseUrl: 'https://gitlab.example.com', token: 't', shadowMode: false, fetch });
     expect((await live.openChangeRequest({ ...input, mutations: [replaceFileMutation('env/old.txt', 'x')] })).status).toBe('no_change');
     expect(seen.every(s => s.method === 'GET')).toBe(true);

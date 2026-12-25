@@ -5,40 +5,23 @@ import { createGcpHttpClient, GcpHttpClient } from '../auth/http';
 import { githubHeaders, githubRepo, gitlabHeaders, HttpSeams, ReferenceOptions } from '../itsm/real';
 import { inertBlock, inertLine, inertText } from '../helpers/inertText';
 import { safeLink } from '../helpers/safeLink';
-import { keepable, referencePrefixes, trustedField, writtenValue } from '../helpers/trustedFields';
-import { planMutations } from './mutations';
-import type { GcpGitOpsProvider, GitOpsChangeRequestInput, GitOpsFileVersion } from './types';
-import { assertNotMoved, branchExists, builtIn, expectedVersions, UNVERSIONED, versioned } from './versions';
+import { referencePrefixes, writtenValue } from '../helpers/trustedFields';
+import { createGithubReads } from './githubReads';
+import { createGitlabReads } from './gitlabReads';
+import { branchExists, branchName, notFound, repoPath, type ReadOnlyGet } from './plan';
+import { withReason } from './refusals';
+import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
+import { builtIn, UNVERSIONED, versioned } from './versions';
+
+export { branchName, repoPath } from './plan';
+
+/** What a write throws leaves with its `details.reason`, as what the reads before it refuse does. */
+const typedErrors = <T>(write: () => Promise<T>): Promise<T> =>
+  write().catch(error => {
+    throw withReason(error);
+  });
 
 const trimSlash = (u: string) => u.replace(/\/+$/, '');
-
-/** A repository file path: relative, no `..` or empty segment, no control character. */
-export function repoPath(path: string): string {
-  const segments = path.split('/');
-  if (!path || path.startsWith('/') || segments.some(s => s === '' || s === '.' || s === '..') || [...path].some(ch => ch.charCodeAt(0) < 0x20)) {
-    throw new GcpCoreError('INVALID_REQUEST', `"${path}" is not a valid repository file path`);
-  }
-  return path;
-}
-
-/** A branch name accepted by both hosts (subset of git check-ref-format). */
-export function branchName(name: string): string {
-  if (!/^[A-Za-z0-9._/-]{1,200}$/.test(name) || name.includes('..') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.lock')) {
-    throw new GcpCoreError('INVALID_REQUEST', `"${name}" is not a valid branch name`);
-  }
-  return name;
-}
-
-/**
- * The plugin's own fields, checked against their strict format (helpers/trustedFields) and then written byte for
- * byte, except a part a forge reads as a reference (writtenValue); an invalid value is refused (INVALID_REQUEST) before
- * anything is read or written. Returns the values kept intact inside user text (keepable).
- */
-function trusted(input: GitOpsChangeRequestInput, prefixes: readonly string[]): string[] {
-  const keep = [trustedField('actorEmail', input.actorEmail)];
-  if (input.projectId !== undefined) keep.push(trustedField('projectId', input.projectId));
-  return keepable(keep, prefixes);
-}
 
 /**
  * MR/PR body: the user's description inert (helpers/inertText; no line reads as a git trailer, since a merge commit can
@@ -59,17 +42,6 @@ function titleOf(input: GitOpsChangeRequestInput, keep: string[]): string {
 /** The commit message: the plugin's multi-line message, or else the title as a one-line subject. */
 function commitMessage(input: GitOpsChangeRequestInput, keep: string[]): string {
   return input.commitMessage === undefined ? titleOf(input, keep) : inertText(input.commitMessage, 4000, keep, { trailers: true });
-}
-
-const notFound = (err: unknown) => (err as GcpCoreError)?.code === 'NOT_FOUND';
-
-async function orUndefined<T>(p: Promise<T>): Promise<T | undefined> {
-  try {
-    return await p;
-  } catch (err) {
-    if (notFound(err)) return undefined;
-    throw err;
-  }
 }
 
 /** GitLab pipeline statuses (https://docs.gitlab.com/api/pipelines/) mapped to the suite's states. */
@@ -109,36 +81,6 @@ const refused = (err: unknown) => {
   const status = (err as GcpCoreError)?.details?.status;
   return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429;
 };
-
-/**
- * Plans the change on the files of one commit, after checking that those the caller read are unchanged there. The
- * branch is then created from that same commit, so what is written is never older than what it is written on.
- */
-async function planAt(input: GitOpsChangeRequestInput, read: (path: string) => Promise<{ content: string; version?: string } | undefined>) {
-  const expected = expectedVersions(input, repoPath);
-  const cache = new Map<string, ReturnType<typeof read>>();
-  const cached = (path: string) => {
-    let hit = cache.get(path);
-    if (!hit) cache.set(path, (hit = read(path)));
-    return hit;
-  };
-  await assertNotMoved(expected, async path => {
-    const file = await cached(path);
-    return file ? file.version : null;
-  });
-  return planMutations(input.mutations, async path => (await cached(path))?.content);
-}
-
-/** A change never replaces a symbolic link (git mode 120000): the link would be lost, or point to nowhere. */
-const symlinkRefused = (path: string, repository: string) =>
-  new GcpCoreError(
-    'INVALID_REQUEST',
-    `${path} is a symbolic link in ${repository}: it is not changed, nothing was written; change the file it points to`,
-    { reason: 'symlink', paths: [path] },
-  );
-
-/** The mode of a changed file cannot be checked, so it may be a symbolic link or an executable: nothing is written. */
-const modeUnknown = (path: string, why: string) => new GcpCoreError('UPSTREAM_ERROR', `${path}: ${why}, so its mode cannot be checked; nothing was written`);
 
 /** The branch this call tried to create, and what can be learnt about it after a failure. */
 interface NewBranch {
@@ -256,86 +198,12 @@ export function createGitlabGitOpsProvider(
   const prefixes = referencePrefixes(options.referencePrefixes);
   const http: GcpHttpClient = createGcpHttpClient({ auth: createHeaderAuth(gitlabHeaders(options.token)), fetch: options.fetch, sleep: options.sleep, telemetry: options.telemetry });
   const api = `${trimSlash(options.baseUrl)}/api/v4`;
-  const project = (repo: string) => `${api}/projects/${encodeURIComponent(repo)}`;
   const req = <T>(url: string, operation: string, extra: Partial<Parameters<GcpHttpClient['request']>[0]> = {}) =>
     http.request<T>({ url, target: 'gitlab', operation, ...extra });
-  const defaults = new Map<string, Promise<string>>();
-  const defaultBranch = (repo: string) => {
-    if (options.defaultBranch) return Promise.resolve(options.defaultBranch);
-    let hit = defaults.get(repo);
-    if (!hit) {
-      hit = req<{ default_branch?: string }>(project(repo), 'projects.get').then(p => p.default_branch ?? 'main');
-      defaults.set(repo, hit);
-      hit.catch(() => defaults.delete(repo));
-    }
-    return hit;
-  };
-
-  const readFileVersion = async (repo: string, path: string, ref?: string): Promise<GitOpsFileVersion | undefined> => {
-    const f = await orUndefined(
-      req<{ content?: string; encoding?: string; last_commit_id?: string; blob_id?: string }>(
-        `${project(repo)}/repository/files/${encodeURIComponent(repoPath(path))}`,
-        'files.get',
-        { query: { ref: ref ?? (await defaultBranch(repo)) } },
-      ),
-    );
-    if (!f) return undefined;
-    if (f.encoding !== 'base64') throw new GcpCoreError('UPSTREAM_ERROR', `${path}: unexpected file encoding from GitLab`);
-    return {
-      content: Buffer.from(f.content ?? '', 'base64').toString('utf8'),
-      commitSha: f.last_commit_id ?? '',
-      ...(f.blob_id ? { version: f.blob_id } : {}),
-    };
-  };
-
-  /**
-   * Refuses what would replace or go through a symbolic link. An `update` action keeps the mode of the entry (Gitaly,
-   * internal/gitaly/service/operations/commit_files.go, `applyAction`): on a link, the new content would become the path
-   * it points to. The files API serves a link as that path, which ends with no newline: only such a content has its
-   * directory listed. A new file has every directory on its way looked at. A deletion removes what it names.
-   * Listings (https://docs.gitlab.com/api/repositories/#list-all-repository-trees-in-a-project, `mode`) are read once
-   * per call; `ref` takes a commit id (lib/api/repositories.rb, app/finders/repositories/tree_finder.rb, `commit`).
-   */
-  const refuseGitlabLinks = async (repo: string, ref: string, files: Array<{ path: string; before?: string; after: string | null }>) => {
-    type Entry = { name?: string; mode?: string };
-    const pages = new Map<string, Promise<Entry[]>>();
-    const listed = (dir: string, page: number) => {
-      const key = `${page}/${dir}`;
-      let hit = pages.get(key);
-      if (!hit) {
-        const query = { ref, ...(dir ? { path: dir } : {}), per_page: 100, page };
-        pages.set(key, (hit = req<Entry[]>(`${project(repo)}/repository/tree`, 'repository.tree', { query })));
-      }
-      return hit;
-    };
-    const entryOf = async (path: string) => {
-      const slash = path.lastIndexOf('/');
-      for (let page = 1; page <= 100; page++) {
-        const entries = await listed(path.slice(0, Math.max(slash, 0)), page);
-        const found = entries.find(e => e.name === path.slice(slash + 1));
-        if (found || entries.length < 100) return found;
-      }
-      throw modeUnknown(path, 'GitLab lists more than 10000 entries in its directory');
-    };
-    for (const f of files) {
-      if (f.after === null) continue;
-      if (f.before === undefined) {
-        const names = f.path.split('/').slice(0, -1);
-        for (let depth = 1; depth <= names.length; depth++) {
-          const dir = names.slice(0, depth).join('/');
-          // 404: there is no such directory (GitLab 17.7 and later), so nothing to go through.
-          const entry = await orUndefined(entryOf(dir));
-          if (entry?.mode === '120000') throw symlinkRefused(dir, repo);
-          if (entry?.mode !== '040000') break;
-        }
-      } else if (!f.before.endsWith('\n') && f.before.length <= 4096) {
-        const entry = await entryOf(f.path);
-        if (!entry?.mode) throw modeUnknown(f.path, 'GitLab did not list it in its directory');
-        if (entry.mode === '120000') throw symlinkRefused(f.path, repo);
-      }
-    }
-  };
-
+  // All that the reads are given: they cannot name a method nor send a body.
+  const get: ReadOnlyGet = (url, operation, query) => http.request({ url, target: 'gitlab', operation, method: 'GET', query });
+  const reads = createGitlabReads({ get, api, defaultBranch: options.defaultBranch, prefixes });
+  const { project, readFileVersion } = reads;
   const mr = (ref: GitOpsChangeRequestRef) =>
     req<{ state?: string; head_pipeline?: { status?: string; web_url?: string } | null }>(
       `${project(ref.repository)}/merge_requests/${encodeURIComponent(ref.id)}`,
@@ -400,22 +268,6 @@ export function createGitlabGitOpsProvider(
     return reading(answer) === 'not_set' ? notMerged('GitLab did not set it') : settle('GitLab did not say');
   };
 
-  type Branch = { commit?: { id?: string; parent_ids?: string[]; message?: string } };
-  const gitlabBranchUrl = (repo: string, name: string) => `${project(repo)}/repository/branches/${encodeURIComponent(name)}`;
-
-  /** Everything read before a write: the commit of the target branch, the files planned on it, the refusals. */
-  const prepare = async (input: GitOpsChangeRequestInput) => {
-    expectedVersions(input, repoPath);
-    const base = input.baseBranch ?? (await defaultBranch(input.repository));
-    // https://docs.gitlab.com/api/branches/#retrieve-a-repository-branch
-    if (base === '.' || base === '..') branchName(base);
-    const head = (await req<Branch>(gitlabBranchUrl(input.repository, base), 'branches.get')).commit?.id;
-    if (!head) throw new GcpCoreError('UPSTREAM_ERROR', `GitLab did not say which commit ${base} is on`);
-    const files = await planAt(input, p => readFileVersion(input.repository, p, head));
-    await refuseGitlabLinks(input.repository, head, files);
-    return { base, head, files };
-  };
-
   const provider: GcpGitOpsProvider = {
     id: 'gitlab',
     readFileVersion,
@@ -423,13 +275,12 @@ export function createGitlabGitOpsProvider(
       return (await readFileVersion(repo, path, ref))?.content;
     },
     async openChangeRequest(input) {
-      const keep = trusted(input, prefixes);
-      const { base, head, files } = await prepare(input);
-      const branchUrl = (name: string) => gitlabBranchUrl(input.repository, name);
+      const { keep, base, head, branch, files } = await reads.check(input);
+      const branchUrl = (name: string) => reads.branchUrl(input.repository, name);
+      type Branch = { commit?: { id?: string; parent_ids?: string[]; message?: string } };
       if (files.length === 0) return { status: 'no_change', files };
       if (options.shadowMode !== false) return { status: 'shadow_skip', files };
-      const branch = branchName(input.branch);
-      if (await orUndefined(req(branchUrl(branch), 'branches.get'))) throw branchExists(branch, input.repository);
+      return typedErrors<GitOpsChangeResult>(async () => {
       const mark = callMark();
       const newBranch: NewBranch = {
         name: branch,
@@ -496,6 +347,7 @@ export function createGitlabGitOpsProvider(
         ...merge,
         changeRequest: { repository: input.repository, id: String(created.iid), url: safeLink(created.web_url, options.baseUrl) ?? '', branch },
       };
+      });
     },
     async getChangeRequestState(ref) {
       const state = (await mr(ref)).state;
@@ -510,7 +362,7 @@ export function createGitlabGitOpsProvider(
       return { state: gitlabState(p.status), ...(url ? { url } : {}), raw: p.status };
     },
   };
-  return builtIn(provider, async input => (await prepare(input)).files);
+  return builtIn(provider, async input => (await reads.check(input)).files);
 }
 
 /** Aggregates check runs (https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference). */
@@ -539,41 +391,11 @@ export function createGithubGitOpsProvider(
   const repoUrl = (repo: string) => `${api}/repos/${githubRepo(repo)}`;
   const req = <T>(url: string, operation: string, extra: Partial<Parameters<GcpHttpClient['request']>[0]> = {}) =>
     http.request<T>({ url, target: 'github', operation, ...extra });
-  const encPath = (p: string) => repoPath(p).split('/').map(encodeURIComponent).join('/');
-  const defaults = new Map<string, Promise<string>>();
-  const defaultBranch = (repo: string) => {
-    if (options.defaultBranch) return Promise.resolve(options.defaultBranch);
-    let hit = defaults.get(repo);
-    if (!hit) {
-      hit = req<{ default_branch?: string }>(repoUrl(repo), 'repos.get').then(r => r.default_branch ?? 'main');
-      defaults.set(repo, hit);
-      hit.catch(() => defaults.delete(repo));
-    }
-    return hit;
-  };
-
-  /** `links`: a symbolic link the API does not follow is read as the path it holds, for a change to plan on it. */
-  const readContent = async (repo: string, path: string, ref?: string, links = false) => {
-    const f = await orUndefined(
-      req<{ type?: string; content?: string; encoding?: string; sha?: string; target?: string } | unknown[]>(`${repoUrl(repo)}/contents/${encPath(path)}`, 'contents.get', {
-        query: { ref: ref ?? (await defaultBranch(repo)) },
-      }),
-    );
-    if (!f) return undefined;
-    // A link to a directory or to nothing (https://docs.github.com/en/rest/repos/contents#get-repository-content).
-    const link = f as { type?: string; target?: string; sha?: string };
-    if (links && link.type === 'symlink' && typeof link.target === 'string') return { content: link.target, ...(link.sha ? { version: link.sha } : {}) };
-    if (Array.isArray(f) || (f as { type?: string }).type !== 'file') {
-      throw new GcpCoreError('INVALID_REQUEST', `${path} is not a file`);
-    }
-    const file = f as { content?: string; encoding?: string; sha?: string };
-    // Files of 1 to 100 MB come back with `encoding: "none"` and empty content
-    // (https://docs.github.com/en/rest/repos/contents#get-repository-content): never read them as empty.
-    if (file.encoding !== 'base64') throw new GcpCoreError('UPSTREAM_ERROR', `${path}: file too large for the GitHub contents API`);
-    return { content: Buffer.from(file.content ?? '', 'base64').toString('utf8'), ...(file.sha ? { version: file.sha } : {}) };
-  };
+  // All that the reads are given: they cannot name a method nor send a body.
+  const get: ReadOnlyGet = (url, operation, query) => http.request({ url, target: 'github', operation, method: 'GET', query });
+  const reads = createGithubReads({ get, repoUrl, defaultBranch: options.defaultBranch, prefixes });
+  const { defaultBranch, readContent, headOf } = reads;
   const readFile = async (repo: string, path: string, ref?: string) => (await readContent(repo, path, ref))?.content;
-
   const pull = (ref: GitOpsChangeRequestRef) =>
     req<{ state?: string; merged?: boolean; html_url?: string; head?: { sha?: string } }>(
       `${repoUrl(ref.repository)}/pulls/${encodeURIComponent(ref.id)}`,
@@ -645,65 +467,6 @@ export function createGithubGitOpsProvider(
     return { autoMerge: 'enabled' };
   };
 
-  const gitRef = (repo: string, name: string) => `${repoUrl(repo)}/git/ref/heads/${name}`;
-  // https://docs.github.com/en/rest/git/refs#get-a-reference
-  const headOf = async (repo: string, name: string) => (await req<{ object?: { sha?: string } }>(gitRef(repo, name), 'git.refs.get')).object?.sha;
-
-  /**
-   * Everything read before a write: the commit of the target branch, the files planned on it and their tree entries.
-   *
-   * A tree entry says its mode, and the contents API gives none (it even answers a symbolic link to a file with that
-   * file): it is read from the trees of the base commit, one level at a time
-   * (https://docs.github.com/en/rest/git/trees#get-a-tree). The executable bit is kept, and nothing is written over or
-   * through a link.
-   */
-  const prepare = async (input: GitOpsChangeRequestInput) => {
-    expectedVersions(input, repoPath);
-    const repo = repoUrl(input.repository);
-    const base = input.baseBranch ?? (await defaultBranch(input.repository));
-    const baseSha = await headOf(input.repository, branchName(base));
-    if (!baseSha) throw new GcpCoreError('UPSTREAM_ERROR', `GitHub did not say which commit ${base} is on`);
-    // Read at the commit the branch is built on (https://docs.github.com/en/rest/repos/contents, `ref`).
-    const files = await planAt(input, p => readContent(input.repository, p, baseSha, true));
-    const entries: Array<Record<string, unknown>> = [];
-    // Read only when a mode is to be looked at.
-    let commit: Promise<{ tree?: { sha?: string } }> | undefined;
-    const treeOfBase = async () => (await (commit ??= req(`${repo}/git/commits/${baseSha}`, 'git.commits.get'))).tree?.sha;
-    type Entries = { tree?: Array<{ path?: string; mode?: string; sha?: string }>; truncated?: boolean };
-    const listings = new Map<string, Promise<Entries>>();
-    const listing = (sha: string) => {
-      let hit = listings.get(sha);
-      if (!hit) listings.set(sha, (hit = req<Entries>(`${repo}/git/trees/${sha}`, 'git.trees.get')));
-      return hit;
-    };
-    /** `itself`: the entry of the file is looked at too, not only the directories on its way. */
-    const modeOf = async (path: string, itself: boolean) => {
-      const names = path.split('/');
-      const depth = names.length - (itself ? 0 : 1);
-      let entry: { mode?: string; sha?: string } | undefined = depth ? { sha: await treeOfBase() } : undefined;
-      for (let i = 0; i < depth && entry?.sha; i++) {
-        const read: Entries = await listing(entry.sha);
-        entry = read.tree?.find(e => e.path === names[i]);
-        if (!entry && read.truncated) throw modeUnknown(path, 'GitHub truncated the listing of its directory');
-        if (entry?.mode === '120000') throw symlinkRefused(names.slice(0, i + 1).join('/'), input.repository);
-        if (i < names.length - 1 && entry?.mode !== '040000') break;
-      }
-      return entry?.mode === '100755' ? '100755' : '100644';
-    };
-    for (const f of files) {
-      if (f.after === null) {
-        await modeOf(f.path, false);
-        entries.push({ path: f.path, mode: '100644', type: 'blob', sha: null });
-      } else if (f.before === undefined) {
-        await modeOf(f.path, false);
-        entries.push({ path: f.path, mode: '100644', type: 'blob', content: f.after });
-      } else {
-        entries.push({ path: f.path, mode: await modeOf(f.path, true), type: 'blob', content: f.after });
-      }
-    }
-    return { base, baseSha, treeOfBase, files, entries };
-  };
-
   const provider: GcpGitOpsProvider = {
     id: 'github',
     readFile,
@@ -717,13 +480,11 @@ export function createGithubGitOpsProvider(
       return { ...file, commitSha: commits[0]?.sha ?? '' };
     },
     async openChangeRequest(input) {
-      const keep = trusted(input, prefixes);
       const repo = repoUrl(input.repository);
-      const { base, baseSha, treeOfBase, files, entries } = await prepare(input);
+      const { keep, base, baseSha, treeOfBase, branch, files, entries } = await reads.check(input);
       if (files.length === 0) return { status: 'no_change', files };
       if (options.shadowMode !== false) return { status: 'shadow_skip', files };
-      const branch = branchName(input.branch);
-      if (await orUndefined(req(`${repo}/git/ref/heads/${branch}`, 'git.refs.get'))) throw branchExists(branch, input.repository);
+      return typedErrors<GitOpsChangeResult>(async () => {
       const tree = await req<{ sha?: string }>(`${repo}/git/trees`, 'git.trees.create', {
         method: 'POST',
         body: {
@@ -789,6 +550,7 @@ export function createGithubGitOpsProvider(
         ...(warnings.length ? { warnings } : {}),
         changeRequest: { repository: input.repository, id: String(pr.number), url: safeLink(pr.html_url) ?? '', branch },
       };
+      });
     },
     async getChangeRequestState(ref) {
       const p = await pull(ref);
@@ -815,5 +577,5 @@ export function createGithubGitOpsProvider(
       return { state: githubState(list), url: prUrl ? `${prUrl}/checks` : undefined, raw: list.map(r => r.conclusion ?? r.status).join(',') };
     },
   };
-  return builtIn(provider, async input => (await prepare(input)).files);
+  return builtIn(provider, async input => (await reads.check(input)).files);
 }
