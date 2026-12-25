@@ -244,6 +244,7 @@ describe('GitHub auto-merge', () => {
       if (path === '/repos/grp/iac/rules/branches/main') return o.rules ?? { json: protective };
       if (method === 'GET' && path === '/repos/grp/iac/git/ref/heads/main') return { json: { object: { sha: 'base' } } };
       if (method === 'GET' && path === '/repos/grp/iac/git/commits/base') return { json: { tree: { sha: 't0' } } };
+      if (method === 'GET' && path === '/repos/grp/iac/git/trees/t0') return { json: { tree: [] } };
       if (method === 'POST' && path === '/repos/grp/iac/git/trees') return { json: { sha: 't1' } };
       if (method === 'POST' && path === '/repos/grp/iac/git/commits') return { json: { sha: 'head123' } };
       if (method === 'POST' && path === '/repos/grp/iac/git/refs') return { json: {} };
