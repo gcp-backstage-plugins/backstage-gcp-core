@@ -163,6 +163,9 @@ for group reads.
     that declaration gcp-core compares the versions before calling it (presence only for a file it gives no `version`
     for), **never asks it for auto-merge** and warns on the result, because a merge between that comparison and the
     provider's own write is not seen.
+    **Rules on commit messages.** With the built-in providers every commit message ends with a
+    `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
+    last line, otherwise every change request is refused (nothing unsafe happens).
     **When a write or the opening of the change request fails** (refused, or its answer lost), the built-in providers
     delete the branch only with proof: its head is the commit of this very call (each commit message ends with a
     `Gcp-Core-Request: <random id>` line) and no change request is open on it. Then the same request can be made again.
