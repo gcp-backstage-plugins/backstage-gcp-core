@@ -1,10 +1,11 @@
-import { ReactNode } from 'react';
+import { ReactNode, useId } from 'react';
 import { Card, CardBody, Text } from '@backstage/ui';
 import { cssVar, gcpSuiteTokens, RagStatus } from '../theme';
-import { statusTones } from '../tones';
+import { statusLabels, statusTones } from '../tones';
 
 /** A labelled figure (seats used, spend this month…) with an optional hint and RAG accent. */
 export function KpiTile(props: { label: string; value: ReactNode; hint?: ReactNode; status?: RagStatus }) {
+  const statusId = useId();
   let accent: string = gcpSuiteTokens.accents['gcp-core'];
   if (props.status) {
     // "Unknown" is muted, not the strong text colour of its chip.
@@ -15,6 +16,7 @@ export function KpiTile(props: { label: string; value: ReactNode; hint?: ReactNo
     <Card
       role="region"
       aria-label={props.label}
+      aria-describedby={props.status ? statusId : undefined}
       // The library card takes the whole row; a tile is as wide as its content, to sit next to others.
       style={{
         borderLeft: `4px solid ${cssVar('kpi-accent', accent)}`,
@@ -24,6 +26,12 @@ export function KpiTile(props: { label: string; value: ReactNode; hint?: ReactNo
       }}
     >
       <CardBody>
+        {props.status && (
+          // The accent says it to the eye only.
+          <span id={statusId} hidden>
+            Status: {statusLabels[props.status]}
+          </span>
+        )}
         <Text as="div" variant="body-small">
           {props.label}
         </Text>

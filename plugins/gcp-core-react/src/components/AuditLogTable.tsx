@@ -4,17 +4,22 @@ import type { AuditEntry } from '@gcp-backstage/backstage-plugin-gcp-core-common
 import { BreakableText } from './BreakableText';
 import { EmptyState } from './EmptyState';
 
-const readable = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+const readable = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
 
-/** The reader's local date and time; the exact UTC instant stays in `dateTime` and in the tooltip. */
+/**
+ * The reader's local date and time with its zone, and the exact UTC time under it: text of the cell, not a tooltip, so
+ * that touch, keyboard and screen readers reach it.
+ */
 function when(occurredAt: AuditEntry['occurredAt']) {
   if (!occurredAt) return '';
   const date = new Date(occurredAt);
   if (Number.isNaN(date.getTime())) return String(occurredAt);
   const utc = date.toISOString();
   return (
-    <time dateTime={utc} title={`${utc} (UTC)`}>
+    <time dateTime={utc}>
       {readable.format(date)}
+      <br />
+      {utc.replace('T', ' ').replace(/(\.000)?Z$/, ' UTC')}
     </time>
   );
 }

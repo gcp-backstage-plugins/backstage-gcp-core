@@ -26,6 +26,7 @@ export function RequiredSelect<M extends 'single' | 'multiple' = 'single'>(
   const empty = missing(controlled !== undefined ? controlled : own);
   const error = asked && empty;
   const messageId = useId();
+  const requiredId = useId();
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
 
@@ -55,12 +56,17 @@ export function RequiredSelect<M extends 'single' | 'multiple' = 'single'>(
         {...select}
         isRequired
         isInvalid={error || select.isInvalid}
-        aria-describedby={[select['aria-describedby'], error ? messageId : undefined].filter(Boolean).join(' ') || undefined}
+        // The "(Required)" the library prints is hidden from screen readers.
+        aria-describedby={[select['aria-describedby'], requiredId, error ? messageId : undefined].filter(Boolean).join(' ')}
         onChange={(value: any) => {
           setOwn(value);
           select.onChange?.(value);
         }}
       />
+      {/* `hidden`: read through the description of the button only, not a second time on its own. */}
+      <span id={requiredId} hidden>
+        Required
+      </span>
       {select.validationBehavior !== 'aria' && (
         <input
           ref={field}

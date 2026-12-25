@@ -1,13 +1,6 @@
 import { Badge } from '@backstage/ui';
 import { cssVar, RagStatus } from '../theme';
-import { statusTones } from '../tones';
-
-const LABELS: Record<RagStatus, string> = {
-  red: 'Red',
-  amber: 'Amber',
-  green: 'Green',
-  grey: 'Unknown',
-};
+import { statusLabels, statusTones } from '../tones';
 
 /** A label longer than this would push a phone page sideways on one line. */
 const LONG_LABEL = 32;
@@ -19,7 +12,7 @@ const LONG_LABEL = 32;
  */
 export function StatusChip(props: { status: RagStatus; label?: string; wrap?: boolean }) {
   const tone = statusTones[props.status];
-  const label = props.label ?? LABELS[props.status];
+  const label = props.label ?? statusLabels[props.status];
   const wrap = props.wrap ?? label.length > LONG_LABEL;
   return (
     <Badge

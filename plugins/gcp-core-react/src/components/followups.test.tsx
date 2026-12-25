@@ -7,7 +7,7 @@ import { join } from 'path';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { TestApiProvider } from '@backstage/test-utils';
 import { fetchApiRef } from '@backstage/core-plugin-api';
-import { AuditLogTable, BreakableText, CsvExportButton, KpiTile, RequiredSelect, StatusChip } from '../index';
+import { AuditLogTable, BreakableText, CsvExportButton, KpiTile, RequiredSelect, ShadowModeBadge, StatusChip } from '../index';
 
 const entry = { id: 1, actor: 'first.last@team.example.com', action: 'x', target: 'bigquery.googleapis.com', dryRun: false };
 
@@ -21,15 +21,19 @@ describe('AuditLogTable dates', () => {
   it.each([
     ['a Date', new Date(at)],
     ['the string of the REST API', at as unknown as Date],
-  ])('shows %s as local date and time, with the exact UTC instant at hand', (_name, occurredAt) => {
+  ])('shows %s in local time with its zone, and the exact UTC time beside it, without a tooltip', (_name, occurredAt) => {
     render(<AuditLogTable entries={[{ ...entry, occurredAt }]} />);
     const time = document.querySelector('time')!;
-    expect(time).not.toBeNull();
     expect(time).toHaveAttribute('dateTime', at);
-    expect(time).toHaveAttribute('title', `${at} (UTC)`);
-    expect(time.textContent).not.toContain('T05:06');
-    const shown = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(at));
-    expect(time).toHaveTextContent(shown);
+    const local = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(new Date(at));
+    expect(time).toHaveTextContent(local);
+    // In the text of the cell, so that touch, keyboard and screen readers reach it.
+    expect(time.closest('[role="rowheader"]')).toHaveTextContent('2026-03-04 05:06:07 UTC');
+  });
+
+  it('keeps the milliseconds of the UTC time when there are some', () => {
+    render(<AuditLogTable entries={[{ ...entry, occurredAt: '2026-03-04T05:06:07.089Z' as unknown as Date }]} />);
+    expect(document.querySelector('time')).toHaveTextContent('2026-03-04 05:06:07.089 UTC');
   });
 
   it('shows a value that is no date as it is, without failing', () => {
@@ -97,6 +101,32 @@ describe('KpiTile on a phone', () => {
   });
 });
 
+describe('nothing is told by colour or a tooltip only', () => {
+  it('KpiTile says its status', () => {
+    render(
+      <>
+        <KpiTile label="Spend" value={1} status="red" />
+        <KpiTile label="Seats" value={1} />
+      </>,
+    );
+    expect(screen.getByRole('region', { name: 'Spend' })).toHaveAccessibleDescription('Status: Red');
+    expect(screen.getByRole('region', { name: 'Seats' })).not.toHaveAccessibleDescription();
+  });
+
+  it('ShadowModeBadge gives its explanation to a screen reader, and shows it on a tap or a key press', () => {
+    render(<ShadowModeBadge shadowMode />);
+    const button = screen.getByRole('button', { name: 'Shadow mode' });
+    expect(button).toHaveAccessibleDescription('Changes are recorded and audited but not applied.');
+    const explanation = screen.getByText('Changes are recorded and audited but not applied.');
+    expect(explanation).not.toBeVisible();
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(explanation).toBeVisible();
+    fireEvent.click(button);
+    expect(explanation).not.toBeVisible();
+  });
+});
+
 describe('CsvExportButton error', () => {
   it('is written on the background its colour is measured on, whatever surface holds the button', async () => {
     const fetchApi = { fetch: jest.fn(async () => ({ ok: false, status: 500 }) as Response) };
@@ -130,9 +160,24 @@ describe('RequiredSelect', () => {
     return { onSubmit, send: () => fireEvent.click(screen.getByRole('button', { name: 'Send' })) };
   }
 
+  it.each([[{}], [{ description: 'Who pays.' }], [{ isDisabled: true }]])(
+    'tells a screen reader it is required before any submit (%o)',
+    extra => {
+      form(extra as never);
+      expect(screen.getByRole('button', { name: /Team/ })).toHaveAccessibleDescription(/\bRequired\b/);
+    },
+  );
+
+  it('keeps "required" and the description of the caller beside the message of a refused submit', async () => {
+    const { send } = form({ description: 'Who pays.' } as never);
+    send();
+    const trigger = screen.getByRole('button', { name: /Team/ });
+    for (const part of [/Required/, /Who pays\./, /Choose an option\./]) expect(trigger).toHaveAccessibleDescription(part);
+  });
+
   it('says it is required and blocks the form while nothing is chosen, with a message', async () => {
     const { onSubmit, send } = form();
-    expect(screen.getByText(/Required/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Required/).length).toBeGreaterThan(0);
     send();
     expect(onSubmit).not.toHaveBeenCalled();
     expect(await screen.findByText('Choose an option.')).toBeInTheDocument();
