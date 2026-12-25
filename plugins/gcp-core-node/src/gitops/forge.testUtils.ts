@@ -27,14 +27,15 @@ export function createGitRepo(files: Record<string, string>) {
   let indexes = 0;
 
   /** The tree of `base` (a tree-ish, or undefined) with the changes applied. */
-  const writeTree = (base: string | undefined, changes: FileChanges) => {
+  const writeTree = (base: string | undefined, changes: FileChanges, modes: Record<string, string> = {}) => {
     const index = join(dir, `index-${++indexes}`);
     git(['read-tree', ...(base ? [base] : ['--empty'])], undefined, index);
     for (const [path, content] of Object.entries(changes)) {
       if (content === null) git(['update-index', '--index-info'], `0 ${'0'.repeat(40)}\t${path}\n`, index);
       else {
         const blob = git(['hash-object', '-w', '--stdin'], content).trim();
-        git(['update-index', '--add', '--cacheinfo', `100644,${blob},${path}`], undefined, index);
+        const mode = modes[path] ?? (git(['ls-files', '-s', '--', path], undefined, index).split(' ')[0] || '100644');
+        git(['update-index', '--add', '--cacheinfo', `${mode},${blob},${path}`], undefined, index);
       }
     }
     return git(['write-tree'], undefined, index).trim();
@@ -65,6 +66,12 @@ export function createGitRepo(files: Record<string, string>) {
     resolve,
     setBranch,
     blobOf,
+    modeOf: (ref: string, path: string) => git(['ls-tree', resolve(ref)!, '--', path]).split(' ')[0],
+    /** Somebody else's merge that makes a file executable. */
+    makeExecutable(branch: string, path: string) {
+      const head = resolve(branch)!;
+      setBranch(branch, commitTree(writeTree(head, { [path]: repo.read(head, path)! }, { [path]: '100755' }), [head], 'mode'));
+    },
     deleteBranch: (branch: string) => void git(['update-ref', '-d', `refs/heads/${branch}`]),
     branches: () => git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']).trim().split('\n').sort(),
     read: (ref: string, path: string) => {
@@ -201,10 +208,24 @@ export function fakeGithub(repo: GitRepo) {
     }
     const commit = /\/git\/commits\/([0-9a-f]{40})$/.exec(path)?.[1];
     if (method === 'GET' && commit) return { json: { sha: commit, tree: { sha: repo.git(['rev-parse', `${commit}^{tree}`]).trim() } } };
+    // https://docs.github.com/en/rest/git/trees#get-a-tree, one level (no `recursive`).
+    const listed = /\/git\/trees\/([0-9a-f]{40})$/.exec(path)?.[1];
+    if (method === 'GET' && listed) {
+      const tree = repo.git(['ls-tree', listed]).trim().split('\n').map(line => {
+        const [mode, type, sha, name] = line.split(/\s+/);
+        return { path: name, mode, type, sha };
+      });
+      return { json: { sha: listed, tree, truncated: false } };
+    }
     if (call === `POST ${R}/git/trees`) {
       const changes: FileChanges = {};
-      for (const e of body.tree) changes[e.path] = e.sha === null ? null : e.content;
-      return { status: 201, json: { sha: repo.writeTree(body.base_tree, changes) } };
+      // GitHub writes the mode each entry says.
+      const modes: Record<string, string> = {};
+      for (const e of body.tree) {
+        changes[e.path] = e.sha === null ? null : e.content;
+        modes[e.path] = e.mode;
+      }
+      return { status: 201, json: { sha: repo.writeTree(body.base_tree, changes, modes) } };
     }
     if (call === `POST ${R}/git/commits`) return { status: 201, json: { sha: repo.commitTree(body.tree, body.parents, body.message) } };
     if (call === `POST ${R}/git/refs`) {

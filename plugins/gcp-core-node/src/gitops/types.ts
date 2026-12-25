@@ -85,6 +85,10 @@ export interface GcpGitOpsProvider {
    * Set by a provider of the adopter whose `openChangeRequest` refuses a file that moved and writes on the very commit
    * it compared (`expectedVersions`). Without it, gcp-core compares the versions itself before calling it, never asks
    * it for auto-merge, and warns. Not needed for the built-in providers.
+   *
+   * On `GcpCoreService.gitops` it is always a boolean, `true` for a built-in provider too: a plugin reads `false` as
+   * "auto-merge is not asked". `true` does not say that it will be: the other conditions of `autoMerge` still hold. An
+   * absent value there (an earlier gcp-core-node) says nothing: do not announce an auto-merge from it.
    */
   readonly honoursExpectedVersions?: boolean;
   /** File content at `ref` (default branch when omitted), undefined when absent. */

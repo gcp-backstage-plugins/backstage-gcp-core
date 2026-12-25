@@ -40,6 +40,8 @@ const COMMANDS = Object.keys(SYNTAX);
 const MIN_NPM = '11.15.0'; // `npm stage` and `npm trust`
 const WORKFLOW = 'release.yml';
 const ENVIRONMENT = 'npm-publish';
+// A publisher that npm lists may have expired (2 days without a publication): only a publication proves it works.
+const UNPROVEN = 'listed is not proof that it is still valid';
 const PLACEHOLDER = '0.0.0-stage';
 const BOOTSTRAP = /-bootstrap\.\d+$/;
 
@@ -249,7 +251,7 @@ async function trust(context, words) {
     if (state === 'differs') throw differs(context, pkg, ids);
     if (state === 'ok') {
       record(context, pkg.name);
-      context.log(`${pkg.name}: skipped, npm lists its trusted publisher`);
+      context.log(`${pkg.name}: skipped, its trusted publisher is listed (${UNPROVEN})`);
       continue;
     }
     if (trustedNames(context).includes(pkg.name)) {
@@ -296,7 +298,7 @@ async function bootstrap(context, words = []) {
       const { state, ids } = await publisher(context, pkg);
       if (state === 'ok') {
         record(context, entry.name);
-        context.log(`${entry.name}: skipped, has its trusted publisher`);
+        context.log(`${entry.name}: skipped, its trusted publisher is listed (${UNPROVEN})`);
         continue;
       }
       if (state === 'differs') throw differs(context, pkg, ids);
@@ -382,7 +384,7 @@ async function retire(context) {
 
 async function show(context) {
   const recorded = trustedNames(context);
-  const answers = { ok: 'configured (npm)', none: 'none (npm)', differs: 'WRONG (npm): run trust' };
+  const answers = { ok: 'listed by npm (not proof that it is still valid)', none: 'none (npm)', differs: 'WRONG (npm): run trust' };
   for (const pkg of workspaces(context.root)) {
     const doc = await document(context, pkg.name);
     let publisherSays = 'none (not on the registry)';

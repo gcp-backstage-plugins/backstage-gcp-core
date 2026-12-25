@@ -480,6 +480,23 @@ describe('first publication', () => {
       assert.deepEqual(server.puts, ['@demo/b']);
     }));
 
+  // npm can keep listing a publisher that has expired (#118): the tool says "listed", never that it works.
+  it('says that a listed trusted publisher is not proven to be still valid', () =>
+    run({}, async ({ server, context, trusts, output }) => {
+      server.store.set('@demo/a', { name: '@demo/a', versions: { '0.0.0-stage': {} }, 'dist-tags': {} });
+      trusts.set('@demo/a', [PUBLISHER]);
+      const said = async command => {
+        const lines = [];
+        await command({ ...context, log: line => lines.push(line) });
+        return lines.find(line => line.startsWith('@demo/a'));
+      };
+      const unproven = /listed.*not proof that it is still valid/;
+      assert.match(await said(c => first.show(c)), unproven);
+      assert.match(await said(c => first.trust(c, ['a'])), unproven);
+      assert.match(await said(c => first.bootstrap(c, ['a'])), unproven);
+      assert.doesNotMatch(output(), /configured \(npm\)/);
+    }));
+
   it('bootstrap never publishes a release version by hand', () =>
     run({ version: '1.0.0' }, async ({ server, context }) => {
       await assert.rejects(first.bootstrap(context), /not a bootstrap version/);
@@ -762,6 +779,18 @@ describe('the commands of the runbook', () => {
         const run = spawnSync(shell, ['-n'], { input: block, encoding: 'utf8' });
         assert.equal(run.status, 0, `${shell}: ${run.stderr}\n${block}`);
       }
+    }
+  });
+
+  it('says at steps 10 and 12 that "listed" does not mean "still valid"', () => {
+    if (!fs.existsSync(file)) return;
+    const text = fs.readFileSync(file, 'utf8');
+    for (const [number, next] of [[10, '### Then, either way'], [12, '\n13. ']]) {
+      const from = text.indexOf(`\n${number}. `);
+      const step = text.slice(from, text.indexOf(next, from + 1)).replace(/\s+/g, ' ');
+      assert.ok(from > 0 && step.length > 1, `step ${number} not found`);
+      assert.match(step, /listed.{0,40}does not mean.{0,10}still valid/i, `step ${number}`);
+      assert.match(step, /#a-trusted-publisher-that-is-wrong-or-expired/, `step ${number}`);
     }
   });
 

@@ -158,9 +158,10 @@ function leftBehind(err: unknown, branch: NewBranch): GcpCoreError {
 async function abandon(err: unknown, branch: NewBranch, reading: 'ours' | 'other' | 'absent' | 'unknown'): Promise<never> {
   if (reading === 'absent') throw err;
   if (reading === 'ours' && !(await branch.hasChangeRequest().catch(() => true))) {
+    // A deletion may be done and its answer lost (a retry then finds nothing to delete): look before saying it stays.
     const deleted = await branch.delete().then(
       () => true,
-      () => false,
+      async () => (await lookAt(branch)) === 'absent',
     );
     if (deleted) throw err;
   }
@@ -588,15 +589,33 @@ export function createGithubGitOpsProvider(
       const branch = branchName(input.branch);
       if (await orUndefined(req(`${repo}/git/ref/heads/${branch}`, 'git.refs.get'))) throw branchExists(branch, input.repository);
       const baseCommit = await req<{ tree?: { sha?: string } }>(`${repo}/git/commits/${baseSha}`, 'git.commits.get');
+      // A tree entry says its mode, and the contents API gives none: it is read from the trees of the base commit, one
+      // level at a time (https://docs.github.com/en/rest/git/trees#get-a-tree). Only the executable bit is kept: any
+      // other entry is written as a regular file, as a new one is.
+      type Entries = { tree?: Array<{ path?: string; mode?: string; sha?: string }> };
+      const listings = new Map<string, Promise<Entries>>();
+      const listing = (sha: string) => {
+        let hit = listings.get(sha);
+        if (!hit) listings.set(sha, (hit = req<Entries>(`${repo}/git/trees/${sha}`, 'git.trees.get')));
+        return hit;
+      };
+      const modeOf = async (path: string) => {
+        let entry: { mode?: string; sha?: string } | undefined = { sha: baseCommit.tree?.sha };
+        for (const name of path.split('/')) {
+          entry = entry?.sha ? (await listing(entry.sha)).tree?.find(e => e.path === name) : undefined;
+        }
+        return entry?.mode === '100755' ? '100755' : '100644';
+      };
+      const entries: Array<Record<string, unknown>> = [];
+      for (const f of files) {
+        if (f.after === null) entries.push({ path: f.path, mode: '100644', type: 'blob', sha: null });
+        else entries.push({ path: f.path, mode: f.before === undefined ? '100644' : await modeOf(f.path), type: 'blob', content: f.after });
+      }
       const tree = await req<{ sha?: string }>(`${repo}/git/trees`, 'git.trees.create', {
         method: 'POST',
         body: {
           base_tree: baseCommit.tree?.sha,
-          tree: files.map(f =>
-            f.after === null
-              ? { path: f.path, mode: '100644', type: 'blob', sha: null }
-              : { path: f.path, mode: '100644', type: 'blob', content: f.after },
-          ),
+          tree: entries,
         },
       });
       const commit = await req<{ sha?: string }>(`${repo}/git/commits`, 'git.commits.create', {

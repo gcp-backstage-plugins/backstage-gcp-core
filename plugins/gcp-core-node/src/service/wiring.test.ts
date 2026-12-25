@@ -75,6 +75,20 @@ describe('built-in GitOps providers go through the audited boundary', () => {
   });
 });
 
+describe('the exposed GitOps provider says whether it honours expectedVersions (#117)', () => {
+  const own = (extra: object) => ({ id: 'own', readFile: jest.fn(), openChangeRequest: jest.fn(), ...extra });
+  it.each<[string, object, object, boolean]>([
+    ['the simulated provider', {}, {}, true],
+    ['the built-in GitLab provider', { gitops: { provider: 'gitlab', baseUrl: 'https://gitlab.example.com', token: 't' } }, {}, true],
+    ['the built-in GitHub provider', { gitops: { provider: 'github', token: 't' } }, {}, true],
+    ["an adopter's provider that declares it", {}, { gitops: own({ honoursExpectedVersions: true }) }, true],
+    ["an adopter's provider that does not", {}, { gitops: own({}) }, false],
+    ["an adopter's provider that says no", {}, { gitops: own({ honoursExpectedVersions: false }) }, false],
+  ])('%s', (_name, gcpCore, overrides, honours) => {
+    expect(build(gcpCore, overrides).gitops.honoursExpectedVersions).toBe(honours);
+  });
+});
+
 describe('every built-in outbound client records telemetry', () => {
   it('GitLab, GitHub and the http directory', async () => {
     for (const [gcpCore, call, target] of [

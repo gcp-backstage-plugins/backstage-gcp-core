@@ -162,13 +162,16 @@ for group reads.
     should give `version`, honour `expectedVersions` itself and then say so (`honoursExpectedVersions: true`). Without
     that declaration gcp-core compares the versions before calling it (presence only for a file it gives no `version`
     for), **never asks it for auto-merge** and warns on the result, because a merge between that comparison and the
-    provider's own write is not seen.
+    provider's own write is not seen. A plugin reads the same property on `GcpCoreService.gitops`, where it is always a
+    boolean: `false` means auto-merge is not asked, `true` does not by itself mean that it is (see below); absent, with
+    an earlier gcp-core-node, it says nothing.
     **Rules on commit messages.** With the built-in providers every commit message ends with a
     `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
     last line, otherwise every change request is refused (nothing unsafe happens).
     **When a write or the opening of the change request fails** (refused, or its answer lost), the built-in providers
     delete the branch only with proof: its head is the commit of this very call (each commit message ends with a
     `Gcp-Core-Request: <random id>` line) and no change request is open on it. Then the same request can be made again.
+    A deletion that gets no answer is looked into before the branch is said to be left.
     In every other case the branch stays. The error then carries `details.branchLeft` (a forge that cannot be asked is
     one such case), or is `branch_exists` when the branch holds something else: look at it and its change request before
     deleting it, or use another name. A forge that applies a write after it was looked at leaves a branch too. A push
