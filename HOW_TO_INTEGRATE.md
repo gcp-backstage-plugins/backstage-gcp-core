@@ -156,6 +156,17 @@ for group reads.
   - Every configured URL must be `https://` without credentials (`http://localhost` is accepted outside
     production); redirects are never followed, so configure the final URL. The shared client refuses any other URL
     at call time too, and `GcpCoreService.http` sends the backend's Google token to `https://*.googleapis.com` only.
+  - **GitOps: what the token needs for the preview of shadow mode.** Planning a change request reads the head of the
+    target branch, the files and the listing of their directories, not the files alone:
+    - GitLab: the scope `read_api`
+      ([access token scopes](https://docs.gitlab.com/security/tokens/access_token_scopes/)). `read_repository` is not
+      enough: it covers the repository files API and Git over HTTPS, not the branches nor the tree.
+    - GitHub: the repository permission **Contents: read** (and **Metadata: read**), for the references, commits, trees
+      and contents
+      ([permissions of fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens)).
+    Without it no preview is shown: `openChangeRequest` fails with `FORBIDDEN` (GitHub can answer `NOT_FOUND` for a
+    private repository), while `readFile` may still work. Opening change requests needs write access on top (GitLab
+    `api`; GitHub **Contents** and **Pull requests**: write).
   - **GitOps: the change is opened on the files as they were read.** The built-in providers resolve the commit of the
     target branch once, read every file at that commit and create the source branch from it (GitLab `start_sha`, GitHub
     the parent of the commit), so a merge landing meanwhile is never overwritten. A plugin that decided on an earlier
