@@ -1,7 +1,7 @@
 import { GcpCoreError, normalizeEmail } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { GcpHttpClient } from '../../auth/http';
 import { collect, paginateTokens } from '../../helpers/paginate';
-import type { CloudIdentityGroupsClient, GroupMember } from '../cloudIdentityGroups';
+import type { CloudIdentityGroupsClient, GroupMember, GroupMembershipLookup } from '../cloudIdentityGroups';
 import { celEmail } from './util';
 
 const BASE = 'https://cloudidentity.googleapis.com/v1';
@@ -19,15 +19,34 @@ interface Membership {
   type?: string;
 }
 
+type UnknownReason = Extract<GroupMembershipLookup, { status: 'unknown' }>['reason'];
+
+/** Why a read says nothing about a membership. A 404 is read by the caller, which knows what was asked. */
+function unknownBecause(err: unknown): GroupMembershipLookup {
+  const { code, details } = (err ?? {}) as Partial<GcpCoreError>;
+  // A group answer without a name is told as NOT_FOUND by `groupName`, but the API did not say 404.
+  if (code === 'NOT_FOUND' && (details as { status?: number } | undefined)?.status !== 404) return { status: 'unknown', reason: 'unreadable' };
+  const reasons: Partial<Record<string, UnknownReason>> = {
+    FORBIDDEN: 'denied',
+    NOT_FOUND: 'group_not_found',
+    UPSTREAM_UNAVAILABLE: 'unavailable',
+  };
+  // Not an error of this package: the credentials could not be had.
+  return { status: 'unknown', reason: code === undefined ? 'unavailable' : reasons[code] ?? 'unreadable' };
+}
+
 /**
  * Cloud Identity Groups API v1 over the shared HTTP client (https://docs.cloud.google.com/identity/docs/reference/rest):
  * - `groups.lookup` (group e-mail → `groups/<id>`), cached for the life of the client;
  * - `groups.memberships.list` (`view=FULL`), `searchTransitiveGroups`, `checkTransitiveMembership`;
+ * - `groups.memberships.lookup` for one direct membership (`lookupMember`);
  * - `groups.memberships.create`, `lookup` and `delete` for writes, which `createGcpCoreService` wraps in `shadowWrite()`.
  * The identity needs a Cloud Identity / Workspace admin role that can read (and, for writes, manage) groups: see
  * `docs/iam-permissions.md` and #17.
  */
-export function createGoogleCloudIdentityGroupsClient(options: { http: GcpHttpClient }): CloudIdentityGroupsClient {
+export function createGoogleCloudIdentityGroupsClient(options: {
+  http: GcpHttpClient;
+}): CloudIdentityGroupsClient & Required<Pick<CloudIdentityGroupsClient, 'lookupMember'>> {
   const { http } = options;
   const groupNames = new Map<string, Promise<string>>();
 
@@ -48,7 +67,43 @@ export function createGoogleCloudIdentityGroupsClient(options: { http: GcpHttpCl
     return hit;
   };
 
+  const membershipName = (parent: string, memberId: string) =>
+    http.request<{ name?: string } | null>({
+      url: `${BASE}/${parent}/memberships:lookup`,
+      query: { 'memberKey.id': memberId },
+      target: TARGET,
+      operation: 'memberships.lookup',
+    });
+
   return {
+    // https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/lookup
+    async lookupMember(groupEmail, memberEmail) {
+      const id = celEmail(memberEmail);
+      // The group is resolved anew: an address can have moved to another group since it was cached.
+      groupNames.delete(celEmail(groupEmail));
+      let parent: string;
+      try {
+        parent = await groupName(groupEmail);
+      } catch (err) {
+        return unknownBecause(err);
+      }
+      try {
+        const found = await membershipName(parent, id);
+        return found?.name?.startsWith(`${parent}/memberships/`) ? { status: 'member' } : { status: 'unknown', reason: 'unreadable' };
+      } catch (err) {
+        if ((err as GcpCoreError).code !== 'NOT_FOUND') return unknownBecause(err);
+      }
+      // A 404 is taken for "not a member" only if the memberships of this very group can be read now
+      // (https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/list): it then does not
+      // stand for a group that is gone, or one the backend may not see.
+      try {
+        await http.request({ url: `${BASE}/${parent}/memberships`, query: { pageSize: 1 }, target: TARGET, operation: 'memberships.list' });
+        return { status: 'absent' };
+      } catch (err) {
+        return unknownBecause(err);
+      }
+    },
+
     // https://docs.cloud.google.com/identity/docs/reference/rest/v1/groups.memberships/list
     async listMembers(groupEmail) {
       const parent = await groupName(groupEmail);
@@ -143,12 +198,7 @@ export function createGoogleCloudIdentityGroupsClient(options: { http: GcpHttpCl
       const parent = await groupName(groupEmail);
       let name: string | undefined;
       try {
-        ({ name } = await http.request<{ name?: string }>({
-          url: `${BASE}/${parent}/memberships:lookup`,
-          query: { 'memberKey.id': id },
-          target: TARGET,
-          operation: 'memberships.lookup',
-        }));
+        name = (await membershipName(parent, id))?.name;
       } catch (err) {
         if ((err as GcpCoreError).code === 'NOT_FOUND') return; // not a member
         throw err;

@@ -114,6 +114,12 @@ for group reads.
   - Call telemetry: every outbound call of gcp-core is recorded (target, operation, origin, duration, outcome; no
     payload) in memory with the 10-day retention, purged every 6 hours. To keep it in PostgreSQL, pass
     `overrides.telemetry: createDatabaseTelemetryRecorder({ knex, table: '<prefix>_call_telemetry' })`.
+  - One direct membership: `gcpCore.clients.cloudIdentityGroups.lookupMember(group, account)` answers `member`,
+    `absent` or `unknown` (`reason`: `denied`, `group_not_found`, `unavailable`, `unreadable`) without listing the
+    group. A 401 or 403 is `unknown` (Cloud Identity can answer 403 for what does not exist too), and `absent` needs a
+    404 confirmed by a read of the group's memberships. A plugin treats `unknown` as no answer. Before relying on it,
+    check on a real test group what Google answers for a non-member and for an alias of a member: neither is
+    documented. A client you override has the method only if you write it.
   - Audit of gcp-core's own writes (ITSM ticket, notification, GitOps change request, and the write methods of
     `gcpCore.clients`: Cloud Identity `addMember` / `removeMember`, Service Usage `enableService` / `disableService`; SUITE.md §5): every write
     and every shadow skip goes through `shadowWrite()`, and is audited only when you pass an audit log as
