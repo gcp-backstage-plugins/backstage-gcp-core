@@ -1,4 +1,4 @@
-import { createApiRef, DiscoveryApi, FetchApi } from '@backstage/core-plugin-api';
+import { ApiRef, createApiRef, DiscoveryApi, FetchApi } from '@backstage/core-plugin-api';
 import {
   GCP_CORE_PLUGIN_ID,
   myProjectsResponseSchema,
@@ -11,8 +11,11 @@ export interface GcpCoreApi {
   getMyProjects(minLevel?: ProjectAccessLevel): Promise<ScopedGcpProject[]>;
 }
 
-/** Frontend API reference of the gcp-core REST client. */
-export const gcpCoreApiRef = createApiRef<GcpCoreApi>({ id: 'plugin.gcp-core.api' });
+/**
+ * Frontend API reference of the gcp-core REST client. The type is written out: inferred, the declarations would name
+ * `@backstage/frontend-plugin-api`, which this package does not declare.
+ */
+export const gcpCoreApiRef: ApiRef<GcpCoreApi> = createApiRef<GcpCoreApi>({ id: 'plugin.gcp-core.api' });
 
 /** REST client of the `gcp-core` backend plugin, through discovery and the authenticated fetch. */
 export class GcpCoreClient implements GcpCoreApi {
