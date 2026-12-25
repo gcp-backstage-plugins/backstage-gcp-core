@@ -111,7 +111,7 @@ simulated or only logs: no cloud, and nothing leaves. In production a missing mo
 | `@gcp-backstage/backstage-plugin-gcp-core-common` | isomorphic | types, access levels, `gcp.core.*` permissions, error envelope, redaction, CSV sanitizer, Zod contracts |
 | `@gcp-backstage/backstage-plugin-gcp-core-node` | backend library | `gcpCoreServiceRef`, resolvers, clients and their simulated twins, helpers |
 | `@gcp-backstage/backstage-plugin-gcp-core-backend` | backend plugin (optional) | REST `/api/gcp-core/v1`: health, my projects |
-| `@gcp-backstage/backstage-plugin-gcp-core-react` | frontend library | `ProjectPicker`, `KpiTile`, `AuditLogTable`, `StatusChip`, `CsvExportButton`, theme tokens |
+| `@gcp-backstage/backstage-plugin-gcp-core-react` | frontend library | `ProjectPicker`, `KpiTile`, `AuditLogTable`, `StatusChip`, `CsvExportButton`, `RequiredSelect`, `BreakableText`, theme tokens |
 
 Around the packages:
 

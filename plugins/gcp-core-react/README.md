@@ -1,6 +1,6 @@
 # @gcp-backstage/backstage-plugin-gcp-core-react
 
-Frontend library of the gcp-core foundation: ProjectPicker, CsvExportButton, AuditLogTable, KpiTile, PeriodSelector, ShadowModeBadge, StatusChip, EmptyState and the suite theme tokens.
+Frontend library of the gcp-core foundation: ProjectPicker, CsvExportButton, AuditLogTable, KpiTile, PeriodSelector, ShadowModeBadge, StatusChip, EmptyState, RequiredSelect, BreakableText and the suite theme tokens.
 
 Part of the GCP plugin suite for Backstage. **Pre-alpha**: before 1.0.0, a new minor version can break; the
 [changelog](https://github.com/gcp-backstage-plugins/backstage-gcp-core/blob/master/CHANGELOG.md) says what.

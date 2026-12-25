@@ -33,7 +33,17 @@ export function CsvExportButton(props: { url: string; filename: string; label?: 
         {state === 'busy' ? 'Exporting…' : props.label ?? 'Export CSV'}
       </Button>
       {state === 'error' && (
-        <Text role="alert" variant="body-medium" style={{ color: `var(${statusTones.red.fg}, currentColor)` }}>
+        // On its own background: the pair is made to be read together, whatever surface holds the button.
+        <Text
+          role="alert"
+          variant="body-medium"
+          style={{
+            color: `var(${statusTones.red.fg}, currentColor)`,
+            backgroundColor: `var(${statusTones.red.bg}, transparent)`,
+            borderRadius: 'var(--bui-radius-2, 4px)',
+            padding: '2px 8px',
+          }}
+        >
           Export failed, try again.
         </Text>
       )}

@@ -1,28 +1,38 @@
+import { ReactNode } from 'react';
 import { Cell, Column, Row, TableBody, TableHeader, TableRoot, Text } from '@backstage/ui';
 import type { AuditEntry } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import { BreakableText } from './BreakableText';
 import { EmptyState } from './EmptyState';
 
-const COLUMNS: { name: string; value: (e: AuditEntry) => string }[] = [
-  {
-    name: 'When',
-    value: e => (e.occurredAt ? new Date(e.occurredAt).toISOString() : ''),
-  },
-  { name: 'Actor', value: e => e.actor },
-  { name: 'Action', value: e => e.action },
-  { name: 'Target', value: e => e.target },
+const readable = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
+
+/**
+ * The reader's local date and time with its zone, and the exact UTC time under it: text of the cell, not a tooltip, so
+ * that touch, keyboard and screen readers reach it.
+ */
+function when(occurredAt: AuditEntry['occurredAt']) {
+  if (!occurredAt) return '';
+  const date = new Date(occurredAt);
+  if (Number.isNaN(date.getTime())) return String(occurredAt);
+  const utc = date.toISOString();
+  return (
+    <time dateTime={utc}>
+      {readable.format(date)}
+      <br />
+      {utc.replace('T', ' ').replace(/(\.000)?Z$/, ' UTC')}
+    </time>
+  );
+}
+
+const COLUMNS: { name: string; value: (e: AuditEntry) => ReactNode }[] = [
+  { name: 'When', value: e => when(e.occurredAt) },
+  { name: 'Actor', value: e => <BreakableText text={e.actor} /> },
+  { name: 'Action', value: e => <BreakableText text={e.action} /> },
+  { name: 'Target', value: e => <BreakableText text={e.target} /> },
   { name: 'Reason', value: e => e.reason ?? '' },
   { name: 'Ticket', value: e => e.ticketRef ?? '' },
   { name: 'Mode', value: e => (e.dryRun ? 'shadow' : 'applied') },
 ];
-
-/** In a narrow column an ISO 8601 instant breaks between its date and its time, not in the middle of either. */
-const wrapAtTime = (instant: string) => (
-  <>
-    {instant.slice(0, 10)}
-    <wbr />
-    {instant.slice(10)}
-  </>
-);
 
 /** Read-only view of audit rows (SUITE §5 "Audit"); paging is the caller's (server-side). */
 export function AuditLogTable(props: { entries: AuditEntry[]; emptyTitle?: string }) {
@@ -43,7 +53,7 @@ export function AuditLogTable(props: { entries: AuditEntry[]; emptyTitle?: strin
               {COLUMNS.map(c => (
                 <Cell key={c.name}>
                   <Text as="div" variant="body-small" style={{ overflowWrap: 'anywhere' }}>
-                    {c.name === 'When' ? wrapAtTime(c.value(e)) : c.value(e)}
+                    {c.value(e)}
                   </Text>
                 </Cell>
               ))}
