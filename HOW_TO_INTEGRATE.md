@@ -59,7 +59,7 @@ Until npm publication (D5), in the adopter's backend and app packages, and the *
 "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=<sha>"
 ```
 
-Use the commit pinned by the suite plugin you install, or the latest commit of `master`.
+Use the commit pinned by the suite plugin you install; alone, the one of [README › Install](README.md#install).
 
 ### From the git pin to npm
 

@@ -34,6 +34,37 @@ that everything runs with zero cloud in development. Adopters replace any part (
 by overriding the service factory, without forking. Status: **pre-alpha**, the REST
 plugin, the UI kit and the adopter kit are being completed (see [Progress](#progress)).
 
+## Install
+
+**Needs** Backstage 1.57 or compatible (New Backend System), PostgreSQL, Yarn 4 and Node 24 or 26. The packages come
+from GitHub (nothing is on npm yet), pinned to this commit, the one recommended today:
+
+```text
+7f3f283e21e5932024d295ccae680f09b0152825
+```
+
+It is the `<sha>` of [Install the packages](HOW_TO_INTEGRATE.md#3-install-the-packages); the whole playbook is
+[HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md). With a plugin of the suite, take the gcp-core commit its playbook pins.
+gcp-core starts in **shadow mode**: external writes are audited and skipped until you switch it off.
+
+## What's new
+
+In the recommended commit:
+
+- **2026-12-25**: a change request is opened only on the files as they were read. A GitOps provider of your own that
+  does not declare `honoursExpectedVersions` loses auto-merge only: gcp-core compares the versions itself
+  ([#115](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/115)).
+- **2026-12-24**: optional auto-merge of a change request, per environment, off by default ([#104](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/104), [#111](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/111)).
+- **2026-12-23**: LDAP and Google Workspace directory sources ([#95](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/95), [#96](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/96)).
+- **2026-12-23**: the UI kit is drawn with `@backstage/ui`, a new peer dependency ([#99](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/99)).
+- **2026-12-22**: before you upgrade from 0.1.0, set `gcpCore.shadowMode: false` on a live deployment, else its Google
+  writes stop; an e-mail shared by several catalog users is refused
+  ([upgrade note](changelog.d/71-upgrade-0.2.0.md), [#74](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/74), [#87](https://github.com/gcp-backstage-plugins/backstage-gcp-core/pull/87)).
+
+Changes and upgrade notes: [CHANGELOG.md](CHANGELOG.md), and until the first release the pending entries of
+[changelog.d/](changelog.d/README.md). Newer than the recommended commit, so not in it: the entries of
+[#116](changelog.d/116-gitops-branch-and-mode.md) and [#117](changelog.d/117-gitops-honours-flag.md).
+
 ## What it changes, concretely
 
 What the code does today, in pre-alpha; what is left is in [Progress](#progress).
@@ -111,24 +142,7 @@ Diagram sources and how to regenerate them: [docs/diagrams/README.md](docs/diagr
 
 States: ⚪ to do · 🔵 in progress · 🟠 in review · 🔴 blocked · 🟢 shipped.
 
-## Quick start
-
-**Not on npm yet** (operator decision D5). Use the packages from another repository as Yarn 4 git dependencies pinned
-to a commit, in the workspace that uses them **and** in the root `resolutions` (ADR 0004; releases: [docs/RELEASING.md](docs/RELEASING.md)):
-
-```json
-{
-  "dependencies": {
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=<sha>"
-  },
-  "resolutions": {
-    "@gcp-backstage/backstage-plugin-gcp-core-common": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-common&commit=<sha>",
-    "@gcp-backstage/backstage-plugin-gcp-core-node": "git+https://github.com/gcp-backstage-plugins/backstage-gcp-core.git#workspace=@gcp-backstage/backstage-plugin-gcp-core-node&commit=<sha>"
-  }
-}
-```
-
-Then, in a backend plugin:
+## Use it in a backend plugin
 
 ```ts
 import { gcpCoreServiceRef, shadowWrite } from '@gcp-backstage/backstage-plugin-gcp-core-node';
@@ -146,19 +160,8 @@ env.registerInit({
 });
 ```
 
-With no `gcpCore` configuration everything is simulated. Every key: [`templates/app-config.example.yaml`](templates/app-config.example.yaml);
-installing in a company: [HOW_TO_INTEGRATE.md](HOW_TO_INTEGRATE.md).
-
-Working on this repository (Node `^24.15.0 || ^26.13.0`, Yarn from `.yarn/releases`, PostgreSQL 16 for the
-integration tests):
-
-```bash
-git clone git@github.com:gcp-backstage-plugins/backstage-gcp-core.git && cd backstage-gcp-core
-# or over HTTPS: git clone https://github.com/gcp-backstage-plugins/backstage-gcp-core.git
-yarn install --immutable && yarn tsc && yarn lint && yarn build
-bash scripts/with-test-postgres.sh yarn test   # throwaway PostgreSQL 16 cluster for the integration tests
-bash scripts/local-check.sh                    # the same checks as CI
-```
+With no `gcpCore` configuration everything is simulated. Every key:
+[`templates/app-config.example.yaml`](templates/app-config.example.yaml). To work on this repository: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Configuration
 
