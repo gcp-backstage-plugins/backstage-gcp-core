@@ -186,6 +186,8 @@ describe('GitHub GitOps provider', () => {
     if (method === 'GET' && url.pathname === `${R}/commits` && url.searchParams.get('path') === 'env/a.json') return { json: [{ sha: 'deadbeef' }] };
     if (method === 'GET' && url.pathname === `${R}/git/ref/heads/trunk`) return { json: { object: { sha: 'base1' } } };
     if (method === 'GET' && url.pathname === `${R}/git/commits/base1`) return { json: { tree: { sha: 'tree0' } } };
+    if (method === 'GET' && url.pathname === `${R}/git/trees/tree0`) return { json: { tree: [{ path: 'env', mode: '040000', sha: 'tree-env' }] } };
+    if (method === 'GET' && url.pathname === `${R}/git/trees/tree-env`) return { json: { tree: [{ path: 'a.json', mode: '100644', sha: 'blob-a' }] } };
     if (method === 'POST' && url.pathname === `${R}/git/trees`) return { status: 201, json: { sha: 'tree1' } };
     if (method === 'POST' && url.pathname === `${R}/git/commits`) return { status: 201, json: { sha: 'commit1' } };
     if (method === 'POST' && url.pathname === `${R}/git/refs`) return { status: 201, json: {} };
@@ -453,6 +455,7 @@ describe('links returned by the Git host are kept only when they are https', () 
       if (method === 'GET' && url.pathname === `${R}/contents/env/a.json`) return { json: { type: 'file', content: b64('{"a":1}\n'), encoding: 'base64' } };
       if (method === 'GET' && url.pathname === `${R}/git/ref/heads/main`) return { json: { object: { sha: 'b' } } };
       if (method === 'GET' && url.pathname === `${R}/git/commits/b`) return { json: { tree: { sha: 't' } } };
+      if (method === 'GET' && url.pathname === `${R}/git/trees/t`) return { json: { tree: [] } };
       if (method === 'POST') return { status: 201, json: { sha: 's', number: 4, html_url: SCRIPT_URL } };
       if (method === 'GET' && url.pathname === `${R}/pulls/4`) return { json: { state: 'open', html_url: SCRIPT_URL, head: { sha: 'h' } } };
       if (method === 'GET' && url.pathname === `${R}/commits/h/check-runs`) return { json: { total_count: 0, check_runs: [] } };

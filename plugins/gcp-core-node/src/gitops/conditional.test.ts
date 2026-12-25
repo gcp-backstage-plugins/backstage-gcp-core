@@ -333,6 +333,36 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
       expect(repo.branches()).toContain(BRANCH);
     });
 
+    it.each([
+      ['the opening was refused', () => forge.open, 422, 'UPSTREAM_ERROR'],
+      ['the answer to the branch write was lost', () => forge.write, 'lose', 'UPSTREAM_UNAVAILABLE'],
+    ] as const)('a lost answer to the deletion, after %s: the branch is gone and is not said to be left', async (_name, failing, how, code) => {
+      const g = setup();
+      g.state.hook = call => {
+        if (call === failing()) return how === 'lose' ? how : { status: how };
+        return call.startsWith('DELETE') ? 'lose' : undefined;
+      };
+      const err = await g.provider.openChangeRequest(input([addApi('y')])).catch(e => e);
+      expect(repo.branches()).toEqual(['main']);
+      expect(err).toMatchObject({ code });
+      expect(err.details?.branchLeft).toBeUndefined();
+      expect(err.message).not.toContain('was left');
+    });
+
+    it('a deletion with no answer that cannot be looked into afterwards says the branch may be there', async () => {
+      const g = setup();
+      let deleting = false;
+      g.state.hook = call => {
+        if (call === forge.open) return { status: 422 };
+        if (call.startsWith('DELETE')) {
+          deleting = true;
+          return 'lose';
+        }
+        return deleting && call.startsWith('GET') ? { status: 503 } : undefined;
+      };
+      await expect(g.provider.openChangeRequest(input([addApi('y')]))).rejects.toMatchObject(left);
+    });
+
     it('a lost answer to the branch write that cannot be looked into says the branch may be there', async () => {
       const g = setup();
       let writing = false;
@@ -360,6 +390,20 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
     // The commit holds its parent's content plus the mutation: every file was read at that parent.
     expect(repo.read(tip, APIS)).toBe(repo.read(parent, APIS)!.replace('compute\n', 'compute\nbigquery\n'));
   });
+
+  // GitHub only: each tree entry this provider writes says its mode; GitLab's commit actions take none from it.
+  if (forge.name === 'GitHub') {
+    it('a file keeps its executable bit, others and new files are not executable', async () => {
+      repo.push('main', { 'bin/tools/run.sh': 'echo a\n', 'bin/tools/plain.sh': 'echo a\n' });
+      repo.makeExecutable('main', 'bin/tools/run.sh');
+      const g = setup();
+      const written = ['bin/tools/run.sh', 'bin/tools/plain.sh', 'bin/tools/new.sh', APIS];
+      await g.provider.openChangeRequest(input(written.map(path => replaceFileMutation(path, 'echo b\n'))));
+      expect(written.map(path => repo.modeOf(BRANCH, path))).toEqual(['100755', '100644', '100644', '100644']);
+      expect(repo.merge(BRANCH)).toBe('merged');
+      expect(repo.modeOf('main', 'bin/tools/run.sh')).toBe('100755');
+    });
+  }
 
   const auto = { autoMerge: true, environment: 'dev' };
   const askedForge = (seen: Array<{ method: string; path: string }>) => seen.filter(s => /\/merge$|^\/graphql$/.test(s.path));

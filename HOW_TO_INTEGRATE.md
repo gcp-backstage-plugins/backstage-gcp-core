@@ -171,6 +171,7 @@ for group reads.
     **When a write or the opening of the change request fails** (refused, or its answer lost), the built-in providers
     delete the branch only with proof: its head is the commit of this very call (each commit message ends with a
     `Gcp-Core-Request: <random id>` line) and no change request is open on it. Then the same request can be made again.
+    A deletion that gets no answer is looked into before the branch is said to be left.
     In every other case the branch stays. The error then carries `details.branchLeft` (a forge that cannot be asked is
     one such case), or is `branch_exists` when the branch holds something else: look at it and its change request before
     deleting it, or use another name. A forge that applies a write after it was looked at leaves a branch too. A push
