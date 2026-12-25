@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
+import { previewOfReads, refusal, rethrow } from './refusals';
 import type { planMutations } from './mutations';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
 
@@ -38,12 +39,8 @@ export async function assertNotMoved(
     if ((await currentVersion(path)) !== version) paths.push(path);
   }
   if (paths.length === 0) return;
-  throw new GcpCoreError('CONFLICT', `Changed since it was read, nothing was written: ${paths.join(', ')}`, { reason: 'file_moved', paths });
+  throw refusal('CONFLICT', `Changed since it was read, nothing was written: ${paths.join(', ')}`, 'file_moved', paths);
 }
-
-/** The branch to create is already there; it is never written to nor deleted. */
-export const branchExists = (branch: string, repository: string) =>
-  new GcpCoreError('CONFLICT', `Branch ${branch} already exists in ${repository}`, { reason: 'branch_exists' });
 
 /** Whether `expectedVersions` names every file the mutations write. */
 export function versioned(input: GitOpsChangeRequestInput): boolean {
@@ -54,19 +51,28 @@ export function versioned(input: GitOpsChangeRequestInput): boolean {
 // The function, not the object: a copy of a built-in that replaces `openChangeRequest` is not one.
 const builtIns = new WeakSet<GcpGitOpsProvider['openChangeRequest']>();
 
-/** The reads of `openChangeRequest`, refusals included, without any write: what it would change. */
+/** The reads of `openChangeRequest`, refusals included, without any write: what it would change, or it throws. */
 export type Preview = (input: GitOpsChangeRequestInput) => Promise<FilePlan[]>;
 
 const previews = new WeakMap<GcpGitOpsProvider['openChangeRequest'], Preview>();
 
-/** Marks a provider of this package as one that honours `expectedVersions`, and keeps its preview. */
+/**
+ * Marks a provider of this package as one that honours `expectedVersions`, and gives it `previewChangeRequest` from the
+ * reads its `openChangeRequest` makes first. Not enumerable: a copy that replaces `openChangeRequest` must not keep a
+ * preview of another write.
+ */
 export function builtIn<P extends GcpGitOpsProvider>(provider: P, preview?: Preview): P {
   builtIns.add(provider.openChangeRequest);
-  if (preview) previews.set(provider.openChangeRequest, preview);
+  if (preview) {
+    previews.set(provider.openChangeRequest, input => preview(input).catch(rethrow));
+    Object.defineProperty(provider, 'previewChangeRequest', {
+      value: (input: GitOpsChangeRequestInput) => previewOfReads(input, () => preview(input)),
+    });
+  }
   return provider;
 }
 
-/** The preview of a built-in provider that can refuse more than a plan from `readFile` shows. */
+/** The reads of a built-in provider, which refuse more than a plan from `readFile` shows. */
 export const previewOf = (provider: GcpGitOpsProvider): Preview | undefined => previews.get(provider.openChangeRequest);
 
 /** A built-in provider, or one of the adopter that says so (`honoursExpectedVersions`). */

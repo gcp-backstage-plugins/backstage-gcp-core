@@ -1,9 +1,15 @@
 import { createHash } from 'node:crypto';
-import { GcpCoreError, type GitOpsChangeRequestRef, type PipelineStatus } from '@gcp-backstage/backstage-plugin-gcp-core-common';
-import { planMutations } from './mutations';
+import {
+  GcpCoreError,
+  type GcpCoreErrorCode,
+  type GitOpsChangeRequestRef,
+  type GitOpsRefusalReason,
+  type PipelineStatus,
+} from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
-import { assertNotMoved, blobVersion, branchExists, builtIn, expectedVersions, UNVERSIONED, versioned } from './versions';
-import { repoPath } from './real';
+import { above, branchExists, notADirectory, notAFile, planAt } from './plan';
+import { refusal, rethrow } from './refusals';
+import { blobVersion, builtIn, UNVERSIONED, versioned } from './versions';
 
 /** Seed files and shadow mode of the simulated GitOps provider. */
 export interface SimulatedGitOpsOptions {
@@ -11,7 +17,31 @@ export interface SimulatedGitOpsOptions {
   files?: Record<string, Record<string, string>>;
   shadowMode?: boolean;
   baseUrl?: string;
+  /**
+   * For a test of how a plugin takes a refusal: the reason to refuse a request with, on the preview and on the request
+   * alike, or undefined to go on.
+   */
+  refuse?: (input: GitOpsChangeRequestInput) => GitOpsRefusalReason | undefined;
 }
+
+/** The code the built-in providers give with each reason. */
+const CODES: Partial<Record<GitOpsRefusalReason, GcpCoreErrorCode>> = {
+  forbidden: 'FORBIDDEN',
+  unauthorised: 'FORBIDDEN',
+  not_found: 'NOT_FOUND',
+  file_moved: 'CONFLICT',
+  branch_exists: 'CONFLICT',
+  conflict: 'CONFLICT',
+  rate_limited: 'UPSTREAM_UNAVAILABLE',
+  unavailable: 'UPSTREAM_UNAVAILABLE',
+  upstream_error: 'UPSTREAM_ERROR',
+  listing_truncated: 'UPSTREAM_ERROR',
+  listing_too_large: 'UPSTREAM_ERROR',
+  file_too_large: 'UPSTREAM_ERROR',
+  unreadable: 'UPSTREAM_ERROR',
+  misconfigured: 'CONFIG_INVALID',
+  unexpected: 'INTERNAL',
+};
 
 /**
  * In-memory GitOps provider: change requests are numbered 1, 2…; their pipeline is `success` and they stay `open`
@@ -31,6 +61,29 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
   const lastCommit = new Map<string, string>();
   for (const [repo, files] of repos) for (const path of files.keys()) lastCommit.set(`${repo}#${path}`, commitSha(repo, 0));
 
+  /** What a request is checked against before anything is recorded: the preview and the request alike. */
+  const check = async (input: GitOpsChangeRequestInput) => {
+    const asked = options.refuse?.(input);
+    if (asked) throw refusal(CODES[asked] ?? 'INVALID_REQUEST', `simulated refusal: ${asked}`, asked);
+    const held = repos.get(input.repository) ?? new Map<string, string>();
+    const files = await planAt(
+      input,
+      async path => {
+        const content = held.get(path);
+        return content === undefined ? undefined : { content, version: blobVersion(content) };
+      },
+      {
+        async absent(path) {
+          if ([...held.keys()].some(k => k.startsWith(`${path}/`))) throw notAFile(path);
+          const file = above(path, new Set(held.keys()));
+          if (file) throw notADirectory(file, path);
+        },
+      },
+    );
+    if (files.length > 0 && branches.has(`${input.repository}#${input.branch}`)) throw branchExists(input.branch, input.repository);
+    return files;
+  };
+
   const provider: GcpGitOpsProvider & {
     merge(ref: GitOpsChangeRequestRef): void;
     close(ref: GitOpsChangeRequestRef): void;
@@ -47,16 +100,13 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       return { content, commitSha: lastCommit.get(`${repository}#${path}`) ?? commitSha(repository, 0), version: blobVersion(content) };
     },
     async openChangeRequest(input) {
-      await assertNotMoved(expectedVersions(input, repoPath), async p => (await provider.readFileVersion(input.repository, p))?.version ?? null);
-      const files = await planMutations(input.mutations, p => provider.readFile(input.repository, p));
+      const files = await check(input).catch(rethrow);
       if (files.length === 0) return { status: 'no_change', files };
       if ((options.shadowMode ?? false) !== false) return { status: 'shadow_skip', files };
       const autoMerge = versioned(input)
         ? { autoMerge: 'enabled' as const }
         : { autoMerge: 'unsupported_or_blocked' as const, warnings: [UNVERSIONED] };
-      const branchKey = `${input.repository}#${input.branch}`;
-      if (branches.has(branchKey)) throw branchExists(input.branch, input.repository);
-      branches.add(branchKey);
+      branches.add(`${input.repository}#${input.branch}`);
       provider.requests.push(input);
       const id = String(++counter);
       changes.set(`${input.repository}#${id}`, { state: 'open', repo: input.repository, files });
@@ -102,5 +152,5 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       if (change) change.state = 'closed';
     },
   };
-  return builtIn(provider);
+  return builtIn(provider, check);
 }

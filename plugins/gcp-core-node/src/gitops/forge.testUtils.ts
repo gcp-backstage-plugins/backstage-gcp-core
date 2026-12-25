@@ -77,6 +77,24 @@ export function createGitRepo(files: Record<string, string>) {
       const head = resolve(branch)!;
       setBranch(branch, commitTree(writeTree(head, { [path]: target }, { [path]: '120000' }), [head], 'link'));
     },
+    /** Somebody else's merge that adds a submodule (git mode 160000) at `path`. */
+    submodule(branch: string, path: string) {
+      const head = resolve(branch)!;
+      const index = join(dir, `index-${++indexes}`);
+      git(['read-tree', head], undefined, index);
+      git(['update-index', '--add', '--cacheinfo', `160000,${head},${path}`], undefined, index);
+      setBranch(branch, commitTree(git(['write-tree'], undefined, index).trim(), [head], 'submodule'));
+    },
+    /** `count` entries in `directory` at once: files, or directories of one file. */
+    fill(branch: string, directory: string, count: number, kind: 'files' | 'directories') {
+      const head = resolve(branch)!;
+      const index = join(dir, `index-${++indexes}`);
+      git(['read-tree', head], undefined, index);
+      const blob = git(['hash-object', '-w', '--stdin'], 'x\n').trim();
+      const names = Array.from({ length: count }, (_, i) => `${directory}/p${String(i).padStart(5, '0')}${kind === 'files' ? '' : '/f'}`);
+      git(['update-index', '--index-info'], names.map(n => `100644 ${blob}\t${n}\n`).join(''), index);
+      setBranch(branch, commitTree(git(['write-tree'], undefined, index).trim(), [head], 'fill'));
+    },
     deleteBranch: (branch: string) => void git(['update-ref', '-d', `refs/heads/${branch}`]),
     branches: () => git(['for-each-ref', '--format=%(refname:short)', 'refs/heads']).trim().split('\n').sort(),
     read: (ref: string, path: string) => {
@@ -105,7 +123,7 @@ export function createGitRepo(files: Record<string, string>) {
 }
 export type GitRepo = ReturnType<typeof createGitRepo>;
 
-type Hooked = 'lose' | { status: number; json?: unknown } | undefined | void;
+type Hooked = 'lose' | { status: number; json?: unknown; headers?: Record<string, string> } | undefined | void;
 /** Runs before a request is served; `lose`: the request is served, then its answer never arrives. */
 export type Hook = (call: string) => Hooked | Promise<Hooked>;
 
@@ -116,7 +134,7 @@ export interface Seen {
   body: any;
 }
 
-type Answer = { status?: number; json?: unknown };
+type Answer = { status?: number; json?: unknown; headers?: Record<string, string> };
 
 function fakeHost(serve: (method: string, path: string, url: URL, body: any) => Answer) {
   const seen: Seen[] = [];
@@ -130,7 +148,7 @@ function fakeHost(serve: (method: string, path: string, url: URL, body: any) => 
     if (hooked === 'lose') throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
     const status = r.status ?? 200;
     const text = r.json === undefined ? '' : JSON.stringify(r.json);
-    return { status, ok: status < 300, text: async () => text };
+    return { status, ok: status < 300, text: async () => text, headers: { get: (name: string) => r.headers?.[name] ?? null } };
   };
   return { fetch, seen, state };
 }
@@ -140,7 +158,18 @@ const lastCommit = (repo: GitRepo, ref: string, path: string) => repo.git(['log'
 
 export const GITLAB_PROJECT = '/api/v4/projects/grp%2Fiac';
 
-/** GitLab REST v4 (repository files, branches, commits with `start_sha` or `start_branch`, merge requests). */
+/**
+ * GitLab REST v4 (repository files, tree, branches, commits with `start_sha` or `start_branch`, merge requests).
+ *
+ * What the reads answer was seen on gitlab.com on 2026-12-25, on public projects, without credentials:
+ * - files API: a submodule is 200 with `size: 0`, `content: ""` and the commit it points to as `blob_id`; a symbolic
+ *   link is 200 with the path it points to as content, no final newline; a directory, nothing, and a path below a file,
+ *   a link or a submodule are 404 `File Not Found`;
+ * - tree of a path: a directory is listed (a submodule in it as `type: commit`, `mode: 160000`; a link as `120000`);
+ *   a file, a link, a submodule, nothing and a path below a file are 404;
+ * - commits by path: `[]` for nothing and for a path below a file;
+ * - branches: `search=^x` ignores case (`^MASTER` answers `master`), `branches/Master` does not (404).
+ */
 export function fakeGitlab(repo: GitRepo) {
   const P = GITLAB_PROJECT;
   return fakeHost((method, path, url, body) => {
@@ -149,6 +178,11 @@ export function fakeGitlab(repo: GitRepo) {
     if (method === 'GET' && path.startsWith(`${P}/repository/files/`)) {
       const file = decodeURIComponent(path.slice(`${P}/repository/files/`.length));
       const ref = url.searchParams.get('ref')!;
+      // A directory is no file of this API; a submodule is an empty one.
+      if (repo.modeOf(ref, file) === '040000') return { status: 404 };
+      if (repo.modeOf(ref, file) === '160000') {
+        return { json: { content: '', encoding: 'base64', size: 0, blob_id: repo.blobOf(ref, file), last_commit_id: lastCommit(repo, ref, file) } };
+      }
       // A symbolic link is served as its own blob: the path it points to.
       const content = repo.read(ref, file);
       if (content === undefined) return { status: 404 };
@@ -158,6 +192,8 @@ export function fakeGitlab(repo: GitRepo) {
     if (call === `GET ${P}/repository/tree`) {
       const dir = url.searchParams.get('path');
       const sha = repo.resolve(url.searchParams.get('ref')!)!;
+      // Only a directory has a listing (404 since GitLab 17.7).
+      if (dir && repo.modeOf(sha, dir) !== '040000') return { status: 404 };
       const size = Number(url.searchParams.get('per_page') ?? 20);
       const from = (Number(url.searchParams.get('page') ?? 1) - 1) * size;
       const entries = repo.git(['ls-tree', dir ? `${sha}:${dir}` : sha]).trim().split('\n').map(line => {
@@ -165,6 +201,14 @@ export function fakeGitlab(repo: GitRepo) {
         return { id, name, type, mode, path: dir ? `${dir}/${name}` : name };
       });
       return { json: entries.slice(from, from + size) };
+    }
+    // https://docs.gitlab.com/api/branches/#list-repository-branches, `search=^prefix`.
+    if (call === `GET ${P}/repository/branches`) {
+      // The search ignores case.
+      const prefix = url.searchParams.get('search')!.replace(/^\^/, '').toLowerCase();
+      const size = Number(url.searchParams.get('per_page') ?? 20);
+      const from = (Number(url.searchParams.get('page') ?? 1) - 1) * size;
+      return { json: repo.branches().filter(b => b.toLowerCase().startsWith(prefix)).slice(from, from + size).map(name => ({ name })) };
     }
     if (path.startsWith(`${P}/repository/branches/`)) {
       const branch = decodeURIComponent(path.slice(`${P}/repository/branches/`.length));
@@ -209,6 +253,8 @@ export function fakeGithub(repo: GitRepo) {
     if (method === 'GET' && path.startsWith(`${R}/contents/`)) {
       const file = decodeURIComponent(path.slice(`${R}/contents/`.length));
       const ref = url.searchParams.get('ref')!;
+      if (repo.modeOf(ref, file) === '040000') return { json: [] };
+      if (repo.modeOf(ref, file) === '160000') return { json: { type: 'submodule', sha: repo.blobOf(ref, file) } };
       let content = repo.read(ref, file);
       if (content === undefined) return { status: 404 };
       // A symbolic link to a file is answered with that file, any other link with the link itself
@@ -221,6 +267,9 @@ export function fakeGithub(repo: GitRepo) {
       return { json: { type: 'file', content: b64(content), encoding: 'base64', sha: repo.blobOf(ref, file) } };
     }
     if (call === `GET ${R}/commits`) return { json: [{ sha: lastCommit(repo, url.searchParams.get('sha')!, url.searchParams.get('path')!) }] };
+    // https://docs.github.com/en/rest/git/refs#list-matching-references
+    const matching = /\/git\/matching-refs\/heads\/(.+)$/.exec(path)?.[1];
+    if (matching) return { json: repo.branches().filter(b => b.startsWith(matching)).map(b => ({ ref: `refs/heads/${b}` })) };
     const ref = /\/git\/refs?\/heads\/(.+)$/.exec(path)?.[1];
     if (ref) {
       const sha = repo.resolve(ref);

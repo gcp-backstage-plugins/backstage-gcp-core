@@ -1,4 +1,5 @@
 import type {
+  GitOpsChangePreview,
   GitOpsChangeRequestRef,
   GitOpsChangeResult,
   PipelineStatus,
@@ -101,11 +102,22 @@ export interface GcpGitOpsProvider {
    */
   readFileVersion(repository: string, path: string, ref?: string): Promise<GitOpsFileVersion | undefined>;
   /**
-   * The built-in providers never replace a symbolic link nor write through one: a change of its content, or a new file
-   * under a linked directory, is refused (INVALID_REQUEST, `details.reason: 'symlink'`, `details.paths`); a deletion of
-   * the link removes the link only. Shadow mode announces the same refusals.
+   * The built-in providers never replace a symbolic link nor write through one: a change of its content
+   * (`details.reason: 'symlink'`), or anything under a linked directory (`'linked_directory'`), is refused
+   * (INVALID_REQUEST, `details.paths`); a deletion of the link removes the link only. Every refusal carries a
+   * `details.reason` (`GitOpsRefusalReason`), and shadow mode announces the same ones.
    */
   openChangeRequest(input: GitOpsChangeRequestInput): Promise<GitOpsChangeResult>;
+  /**
+   * What `openChangeRequest` would do or refuse, **from reads alone**: nothing is written whatever the shadow switches
+   * say and however the service was composed. The same answer in shadow mode and live. Never throws for a refusal
+   * (`status: 'refused'`, `refusal.reason`); `notChecked` says what no read can tell.
+   *
+   * The built-in providers have it (read calls only, by construction). A provider of the adopter may have none: it is
+   * then absent, on `GcpCoreService.gitops` too, and is **never made up from `openChangeRequest`**. One that writes its
+   * own answers for what its method does. Not enumerable on the built-ins and on the service: a copy does not carry it.
+   */
+  previewChangeRequest?(input: GitOpsChangeRequestInput): Promise<GitOpsChangePreview>;
   getChangeRequestState(ref: GitOpsChangeRequestRef): Promise<'open' | 'merged' | 'closed'>;
   getPipelineStatus(ref: GitOpsChangeRequestRef): Promise<PipelineStatus>;
 }
