@@ -32,6 +32,7 @@ const input: GitOpsChangeRequestInput = {
   mutations: [replaceFileMutation('env/new.txt', 'n')],
   autoMerge: true,
   environment: 'dev',
+  expectedVersions: { 'env/new.txt': null },
 };
 const sleep = async () => undefined;
 
@@ -43,6 +44,7 @@ describe('GitLab auto-merge', () => {
     const states = [...(o.mr ?? [ready])];
     const h = host((method, url) => {
       if (method === 'GET' && url.pathname === P) return { json: { default_branch: 'main' } };
+      if (method === 'GET' && url.pathname === `${P}/repository/branches/main`) return { json: { commit: { id: 'head1' } } };
       if (method === 'GET' && url.pathname === '/api/v4/version') return { json: { version: o.version ?? '17.11.0-ee' } };
       if (method === 'POST' && url.pathname === `${P}/repository/commits`) return { status: 201, json: { id: 'abc123' } };
       if (method === 'POST' && url.pathname === `${P}/merge_requests`) return { status: 201, json: { iid: 9, web_url: 'https://gitlab.example.com/m/9' } };
@@ -184,6 +186,7 @@ describe('GitLab auto-merge', () => {
       fetch: host((method, url) => {
         get.push({ method, url, body: undefined });
         if (url.pathname === P) return { json: { default_branch: 'main' } };
+        if (url.pathname === `${P}/repository/branches/main`) return { json: { commit: { id: 'head1' } } };
         if (url.pathname === '/api/v4/version') return { json: { version: '17.11.0' } };
         if (url.pathname === `${P}/repository/commits`) return { json: { id: 'abc123' } };
         if (url.pathname === `${P}/merge_requests`) return { json: { iid: 9 } };
@@ -502,6 +505,7 @@ describe('the operator switch and the shadow boundary', () => {
     const P = '/api/v4/projects/grp%2Fiac';
     const h = host((method, url) => {
       if (url.pathname === P) return { json: { default_branch: 'main' } };
+        if (url.pathname === `${P}/repository/branches/main`) return { json: { commit: { id: 'head1' } } };
       if (url.pathname === '/api/v4/version') return { json: { version: '17.11.0' } };
       if (url.pathname === `${P}/repository/commits`) return { json: { id: 'abc123' } };
       if (url.pathname === `${P}/merge_requests`) return { json: { iid: 9 } };

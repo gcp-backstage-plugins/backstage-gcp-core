@@ -50,6 +50,17 @@ export interface GitOpsChangeRequestInput {
    * what the plugin declares: gcp-core does not compare it with the files changed.
    */
   environment?: string;
+  /**
+   * What the caller read before deciding on the change: path → `version` of `readFileVersion`, or `null` for a file
+   * that was absent. If one of these files is not that any more on the target branch, nothing is written and the call
+   * fails with CONFLICT (`details.reason: 'file_moved'`, `details.paths`): read again and start over. A file only
+   * read (not written) can be named too. A change of the branch that leaves these files alone is not a conflict.
+   *
+   * Without it, a mutation built from an earlier read (`replaceFileMutation`, for one) can undo what was merged since,
+   * with no conflict: **unsafe with auto-merge**, which is therefore asked only when every file in `mutations` is named.
+   * A provider you override must honour this field and say so (`honoursExpectedVersions`).
+   */
+  expectedVersions?: Record<string, string | null>;
 }
 
 /** A file read with its version. */
@@ -57,6 +68,11 @@ export interface GitOpsFileVersion {
   content: string;
   /** Full SHA of the last commit that changed the file. */
   commitSha: string;
+  /**
+   * Opaque version of this content, to give back in `expectedVersions` (the built-in providers give the git blob id:
+   * GitLab `blob_id`, GitHub `sha` of the contents API). Absent from a provider that gives none.
+   */
+  version?: string;
 }
 
 /**
@@ -65,6 +81,12 @@ export interface GitOpsFileVersion {
  */
 export interface GcpGitOpsProvider {
   readonly id: string;
+  /**
+   * Set by a provider of the adopter whose `openChangeRequest` refuses a file that moved and writes on the very commit
+   * it compared (`expectedVersions`). Without it, gcp-core compares the versions itself before calling it, never asks
+   * it for auto-merge, and warns. Not needed for the built-in providers.
+   */
+  readonly honoursExpectedVersions?: boolean;
   /** File content at `ref` (default branch when omitted), undefined when absent. */
   readFile(repository: string, path: string, ref?: string): Promise<string | undefined>;
   /**

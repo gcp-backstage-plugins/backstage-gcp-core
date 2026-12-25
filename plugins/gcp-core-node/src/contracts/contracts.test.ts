@@ -132,10 +132,12 @@ describe('contract: directories normalise e-mails and never call an unknown pers
 describe('contract: GitOps providers read with a version and plan before writing', () => {
   const content = 'a = 1\n';
   const gitlab = (m: string, url: URL): Reply | undefined => {
+    if (m === 'GET' && url.pathname === '/api/v4/projects/g%2Fr/repository/branches/main') return { status: 200, json: { commit: { id: 'h1' } } };
     if (m === 'GET' && url.pathname === '/api/v4/projects/g%2Fr/repository/files/main.tf') return { status: 200, json: { content: b64(content), encoding: 'base64', last_commit_id: 'c1' } };
     return undefined;
   };
   const github = (m: string, url: URL): Reply | undefined => {
+    if (m === 'GET' && url.pathname === '/repos/g/r/git/ref/heads/main') return { status: 200, json: { object: { sha: 'h1' } } };
     if (m === 'GET' && url.pathname === '/repos/g/r/contents/main.tf') return { status: 200, json: { type: 'file', content: b64(content), encoding: 'base64' } };
     if (m === 'GET' && url.pathname === '/repos/g/r/commits') return { status: 200, json: [{ sha: 'c1' }] };
     return undefined;

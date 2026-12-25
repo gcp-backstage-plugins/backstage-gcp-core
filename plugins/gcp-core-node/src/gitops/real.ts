@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { GcpCoreError, safeErrorSummary, GitOpsChangeRequestRef, PipelineState, PipelineStatus, GitOpsChangeResult } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createHeaderAuth } from '../auth/headerAuth';
 import { createGcpHttpClient, GcpHttpClient } from '../auth/http';
@@ -7,18 +8,9 @@ import { safeLink } from '../helpers/safeLink';
 import { keepable, referencePrefixes, trustedField, writtenValue } from '../helpers/trustedFields';
 import { planMutations } from './mutations';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput, GitOpsFileVersion } from './types';
+import { assertNotMoved, branchExists, builtIn, expectedVersions, UNVERSIONED, versioned } from './versions';
 
 const trimSlash = (u: string) => u.replace(/\/+$/, '');
-
-/** Runs `create`; when it fails, deletes the branch just pushed (best effort) and rethrows the original error. */
-async function withBranchCleanup<T>(deleteBranch: () => Promise<unknown>, create: () => Promise<T>): Promise<T> {
-  try {
-    return await create();
-  } catch (err) {
-    await deleteBranch().catch(() => undefined);
-    throw err;
-  }
-}
 
 /** A repository file path: relative, no `..` or empty segment, no control character. */
 export function repoPath(path: string): string {
@@ -118,6 +110,74 @@ const refused = (err: unknown) => {
   return typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429;
 };
 
+/**
+ * Plans the change on the files of one commit, after checking that those the caller read are unchanged there. The
+ * branch is then created from that same commit, so what is written is never older than what it is written on.
+ */
+async function planAt(input: GitOpsChangeRequestInput, read: (path: string) => Promise<{ content: string; version?: string } | undefined>) {
+  const expected = expectedVersions(input, repoPath);
+  const cache = new Map<string, ReturnType<typeof read>>();
+  const cached = (path: string) => {
+    let hit = cache.get(path);
+    if (!hit) cache.set(path, (hit = read(path)));
+    return hit;
+  };
+  await assertNotMoved(expected, async path => {
+    const file = await cached(path);
+    return file ? file.version : null;
+  });
+  return planMutations(input.mutations, async path => (await cached(path))?.content);
+}
+
+/** The branch this call tried to create, and what can be learnt about it after a failure. */
+interface NewBranch {
+  name: string;
+  repository: string;
+  /** `ours`: its head is the very commit this call made (it carries the call's mark). Throws NOT_FOUND when absent. */
+  look: () => Promise<'ours' | 'other'>;
+  hasChangeRequest: () => Promise<boolean>;
+  delete: () => Promise<unknown>;
+}
+
+const lookAt = (branch: NewBranch) => branch.look().catch(err => (notFound(err) ? ('absent' as const) : ('unknown' as const)));
+
+/** The original error, saying that the branch stays (`details.branchLeft`). */
+function leftBehind(err: unknown, branch: NewBranch): GcpCoreError {
+  const { code, message, details } = err as Partial<GcpCoreError>;
+  return new GcpCoreError(
+    code ?? 'UPSTREAM_ERROR',
+    `${message}; branch ${branch.name} was left in ${branch.repository} if it was created: check it and its change request`,
+    { ...(details as object | undefined), branchLeft: branch.name },
+  );
+}
+
+/**
+ * Deletes the branch only with proof that nothing but this call's commit is on it and that no change request is open on
+ * it; otherwise it stays and the error says so. Always throws.
+ */
+async function abandon(err: unknown, branch: NewBranch, reading: 'ours' | 'other' | 'absent' | 'unknown'): Promise<never> {
+  if (reading === 'absent') throw err;
+  if (reading === 'ours' && !(await branch.hasChangeRequest().catch(() => true))) {
+    const deleted = await branch.delete().then(
+      () => true,
+      () => false,
+    );
+    if (deleted) throw err;
+  }
+  throw leftBehind(err, branch);
+}
+
+/** The write of the branch failed: refused, or its answer lost. A branch that is not ours is somebody else's. */
+async function abandonWrite(err: unknown, branch: NewBranch): Promise<never> {
+  const reading = await lookAt(branch);
+  if (reading === 'other') throw branchExists(branch.name, branch.repository);
+  if (reading === 'unknown' && refused(err)) throw err;
+  return abandon(err, branch, reading);
+}
+
+/** A line of the commit message that no other call writes: the proof that a branch is this call's. */
+const callMark = () => `Gcp-Core-Request: ${randomUUID()}`;
+
 /** What the change request reads as after an unconfirmed request. */
 type AutoMergeReading = 'merged' | 'not_set' | 'unclear';
 
@@ -165,7 +225,7 @@ const graphqlUrl = (api: string) => (api.endsWith('/api/v3') ? `${api.slice(0, -
 /**
  * GitLab provider (REST API v4, token in `PRIVATE-TOKEN`): repository files
  * (https://docs.gitlab.com/api/repository_files/), one commit with every action that also creates the branch from
- * `start_branch` (https://docs.gitlab.com/api/commits/#create-a-commit-with-multiple-files-and-actions), merge request
+ * the commit the files were read at (`start_sha`) (https://docs.gitlab.com/api/commits/#create-a-commit-with-multiple-files-and-actions), merge request
  * (https://docs.gitlab.com/api/merge_requests/) and its `head_pipeline`. In shadow mode it reads and plans only.
  */
 export function createGitlabGitOpsProvider(
@@ -191,7 +251,7 @@ export function createGitlabGitOpsProvider(
 
   const readFileVersion = async (repo: string, path: string, ref?: string): Promise<GitOpsFileVersion | undefined> => {
     const f = await orUndefined(
-      req<{ content?: string; encoding?: string; last_commit_id?: string }>(
+      req<{ content?: string; encoding?: string; last_commit_id?: string; blob_id?: string }>(
         `${project(repo)}/repository/files/${encodeURIComponent(repoPath(path))}`,
         'files.get',
         { query: { ref: ref ?? (await defaultBranch(repo)) } },
@@ -199,7 +259,11 @@ export function createGitlabGitOpsProvider(
     );
     if (!f) return undefined;
     if (f.encoding !== 'base64') throw new GcpCoreError('UPSTREAM_ERROR', `${path}: unexpected file encoding from GitLab`);
-    return { content: Buffer.from(f.content ?? '', 'base64').toString('utf8'), commitSha: f.last_commit_id ?? '' };
+    return {
+      content: Buffer.from(f.content ?? '', 'base64').toString('utf8'),
+      commitSha: f.last_commit_id ?? '',
+      ...(f.blob_id ? { version: f.blob_id } : {}),
+    };
   };
 
   const mr = (ref: GitOpsChangeRequestRef) =>
@@ -266,7 +330,7 @@ export function createGitlabGitOpsProvider(
     return reading(answer) === 'not_set' ? notMerged('GitLab did not set it') : settle('GitLab did not say');
   };
 
-  return {
+  return builtIn({
     id: 'gitlab',
     readFileVersion,
     async readFile(repo, path, ref) {
@@ -274,42 +338,78 @@ export function createGitlabGitOpsProvider(
     },
     async openChangeRequest(input) {
       const keep = trusted(input, prefixes);
+      expectedVersions(input, repoPath);
       const base = input.baseBranch ?? (await defaultBranch(input.repository));
-      const files = await planMutations(input.mutations, p => readFileVersion(input.repository, p, base).then(v => v?.content));
+      const branchUrl = (name: string) => `${project(input.repository)}/repository/branches/${encodeURIComponent(name)}`;
+      type Branch = { commit?: { id?: string; parent_ids?: string[]; message?: string } };
+      // https://docs.gitlab.com/api/branches/#retrieve-a-repository-branch
+      if (base === '.' || base === '..') branchName(base);
+      const head = (await req<Branch>(branchUrl(base), 'branches.get')).commit?.id;
+      if (!head) throw new GcpCoreError('UPSTREAM_ERROR', `GitLab did not say which commit ${base} is on`);
+      const files = await planAt(input, p => readFileVersion(input.repository, p, head));
       if (files.length === 0) return { status: 'no_change', files };
       if (options.shadowMode !== false) return { status: 'shadow_skip', files };
       const branch = branchName(input.branch);
-      const existing = await orUndefined(req(`${project(input.repository)}/repository/branches/${encodeURIComponent(branch)}`, 'branches.get'));
-      if (existing) throw new GcpCoreError('CONFLICT', `Branch ${branch} already exists in ${input.repository}`);
-      const commit = await req<{ id?: string }>(`${project(input.repository)}/repository/commits`, 'commits.create', {
-        method: 'POST',
-        body: {
-          branch,
-          start_branch: base,
-          commit_message: commitMessage(input, keep),
-          actions: files.map(f => {
-            if (f.after === null) return { action: 'delete', file_path: f.path };
-            return { action: f.before === undefined ? 'create' : 'update', file_path: f.path, content: f.after };
-          }),
+      if (await orUndefined(req(branchUrl(branch), 'branches.get'))) throw branchExists(branch, input.repository);
+      const mark = callMark();
+      const newBranch: NewBranch = {
+        name: branch,
+        repository: input.repository,
+        look: async () => {
+          const c = (await req<Branch>(branchUrl(branch), 'branches.get')).commit;
+          return c?.parent_ids?.length === 1 && c.parent_ids[0] === head && c.message?.includes(mark) ? 'ours' : 'other';
         },
-      });
-      const created = await withBranchCleanup(
-        () => req(`${project(input.repository)}/repository/branches/${encodeURIComponent(branch)}`, 'branches.delete', { method: 'DELETE', responseType: 'none' }),
-        () => req<{ iid?: number; web_url?: string }>(`${project(input.repository)}/merge_requests`, 'merge_requests.create', {
-        method: 'POST',
-        body: {
-          source_branch: branch,
-          target_branch: base,
-          title: titleOf(input, keep),
-          description: describe(input, keep, prefixes),
-          remove_source_branch: true,
-          ...(input.labels?.length ? { labels: input.labels.join(',') } : {}),
+        // https://docs.gitlab.com/api/merge_requests/#list-project-merge-requests
+        hasChangeRequest: async () => {
+          const open = await req<unknown[]>(`${project(input.repository)}/merge_requests`, 'merge_requests.list', {
+            query: { source_branch: branch, state: 'opened' },
+          });
+          return !Array.isArray(open) || open.length > 0;
         },
-        }),
-      );
-      const merge = input.autoMerge === true
-        ? await askAutoMerge(async () => (commit.id ? gitlabAutoMerge(input.repository, String(created.iid), commit.id) : notMerged('commit SHA unknown')))
-        : {};
+        delete: () => req(branchUrl(branch), 'branches.delete', { method: 'DELETE', responseType: 'none' }),
+      };
+      // `start_sha`: the commit the files were read at (https://docs.gitlab.com/api/commits/#create-a-commit). No
+      // `last_commit_id` in the actions: GitLab compares it with `start_branch`, which `start_sha` replaces
+      // (app/services/files/base_service.rb, `file_has_changed?`), so it would not check the commit read.
+      let commit: { id?: string };
+      try {
+        commit = await req<{ id?: string }>(`${project(input.repository)}/repository/commits`, 'commits.create', {
+          method: 'POST',
+          body: {
+            branch,
+            start_sha: head,
+            commit_message: `${commitMessage(input, keep)}\n\n${mark}`,
+            actions: files.map(f => {
+              if (f.after === null) return { action: 'delete', file_path: f.path };
+              return { action: f.before === undefined ? 'create' : 'update', file_path: f.path, content: f.after };
+            }),
+          },
+        });
+      } catch (err) {
+        return abandonWrite(err, newBranch);
+      }
+      let created: { iid?: number; web_url?: string };
+      try {
+        created = await req<{ iid?: number; web_url?: string }>(`${project(input.repository)}/merge_requests`, 'merge_requests.create', {
+          method: 'POST',
+          body: {
+            source_branch: branch,
+            target_branch: base,
+            title: titleOf(input, keep),
+            description: describe(input, keep, prefixes),
+            remove_source_branch: true,
+            ...(input.labels?.length ? { labels: input.labels.join(',') } : {}),
+          },
+        });
+      } catch (err) {
+        return abandon(err, newBranch, await lookAt(newBranch));
+      }
+      let merge: AutoMergeOutcome = {};
+      if (input.autoMerge === true) {
+        merge = versioned(input)
+          ? await askAutoMerge(async () => (commit.id ? gitlabAutoMerge(input.repository, String(created.iid), commit.id) : notMerged('commit SHA unknown')))
+          : { autoMerge: 'unsupported_or_blocked', warnings: [UNVERSIONED] };
+      }
       return {
         status: 'opened',
         files,
@@ -329,7 +429,7 @@ export function createGitlabGitOpsProvider(
       const url = safeLink(p.web_url, options.baseUrl);
       return { state: gitlabState(p.status), ...(url ? { url } : {}), raw: p.status };
     },
-  };
+  });
 }
 
 /** Aggregates check runs (https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference). */
@@ -371,9 +471,9 @@ export function createGithubGitOpsProvider(
     return hit;
   };
 
-  const readFile = async (repo: string, path: string, ref?: string) => {
+  const readContent = async (repo: string, path: string, ref?: string) => {
     const f = await orUndefined(
-      req<{ type?: string; content?: string; encoding?: string } | unknown[]>(`${repoUrl(repo)}/contents/${encPath(path)}`, 'contents.get', {
+      req<{ type?: string; content?: string; encoding?: string; sha?: string } | unknown[]>(`${repoUrl(repo)}/contents/${encPath(path)}`, 'contents.get', {
         query: { ref: ref ?? (await defaultBranch(repo)) },
       }),
     );
@@ -381,12 +481,13 @@ export function createGithubGitOpsProvider(
     if (Array.isArray(f) || (f as { type?: string }).type !== 'file') {
       throw new GcpCoreError('INVALID_REQUEST', `${path} is not a file`);
     }
-    const file = f as { content?: string; encoding?: string };
+    const file = f as { content?: string; encoding?: string; sha?: string };
     // Files of 1 to 100 MB come back with `encoding: "none"` and empty content
     // (https://docs.github.com/en/rest/repos/contents#get-repository-content): never read them as empty.
     if (file.encoding !== 'base64') throw new GcpCoreError('UPSTREAM_ERROR', `${path}: file too large for the GitHub contents API`);
-    return Buffer.from(file.content ?? '', 'base64').toString('utf8');
+    return { content: Buffer.from(file.content ?? '', 'base64').toString('utf8'), ...(file.sha ? { version: file.sha } : {}) };
   };
+  const readFile = async (repo: string, path: string, ref?: string) => (await readContent(repo, path, ref))?.content;
 
   const pull = (ref: GitOpsChangeRequestRef) =>
     req<{ state?: string; merged?: boolean; html_url?: string; head?: { sha?: string } }>(
@@ -459,30 +560,33 @@ export function createGithubGitOpsProvider(
     return { autoMerge: 'enabled' };
   };
 
-  return {
+  return builtIn({
     id: 'github',
     readFile,
     async readFileVersion(repo, path, ref) {
       const at = ref ?? (await defaultBranch(repo));
-      const content = await readFile(repo, path, at);
-      if (content === undefined) return undefined;
+      const file = await readContent(repo, path, at);
+      if (file === undefined) return undefined;
       const commits = await req<Array<{ sha?: string }>>(`${repoUrl(repo)}/commits`, 'commits.list', {
         query: { path: repoPath(path), sha: at, per_page: 1 },
       });
-      return { content, commitSha: commits[0]?.sha ?? '' };
+      return { ...file, commitSha: commits[0]?.sha ?? '' };
     },
     async openChangeRequest(input) {
       const keep = trusted(input, prefixes);
+      expectedVersions(input, repoPath);
       const repo = repoUrl(input.repository);
       const base = input.baseBranch ?? (await defaultBranch(input.repository));
-      const files = await planMutations(input.mutations, p => readFile(input.repository, p, base));
+      // https://docs.github.com/en/rest/git/refs#get-a-reference
+      const headOf = async (name: string) => (await req<{ object?: { sha?: string } }>(`${repo}/git/ref/heads/${name}`, 'git.refs.get')).object?.sha;
+      const baseSha = await headOf(branchName(base));
+      if (!baseSha) throw new GcpCoreError('UPSTREAM_ERROR', `GitHub did not say which commit ${base} is on`);
+      // Read at the commit the branch is built on (https://docs.github.com/en/rest/repos/contents, `ref`).
+      const files = await planAt(input, p => readContent(input.repository, p, baseSha));
       if (files.length === 0) return { status: 'no_change', files };
       if (options.shadowMode !== false) return { status: 'shadow_skip', files };
       const branch = branchName(input.branch);
-      const existing = await orUndefined(req(`${repo}/git/ref/heads/${branch}`, 'git.refs.get'));
-      if (existing) throw new GcpCoreError('CONFLICT', `Branch ${branch} already exists in ${input.repository}`);
-      const baseRef = await req<{ object?: { sha?: string } }>(`${repo}/git/ref/heads/${branchName(base)}`, 'git.refs.get');
-      const baseSha = baseRef.object?.sha ?? '';
+      if (await orUndefined(req(`${repo}/git/ref/heads/${branch}`, 'git.refs.get'))) throw branchExists(branch, input.repository);
       const baseCommit = await req<{ tree?: { sha?: string } }>(`${repo}/git/commits/${baseSha}`, 'git.commits.get');
       const tree = await req<{ sha?: string }>(`${repo}/git/trees`, 'git.trees.create', {
         method: 'POST',
@@ -497,18 +601,35 @@ export function createGithubGitOpsProvider(
       });
       const commit = await req<{ sha?: string }>(`${repo}/git/commits`, 'git.commits.create', {
         method: 'POST',
-        body: { message: commitMessage(input, keep), tree: tree.sha, parents: [baseSha] },
+        body: { message: `${commitMessage(input, keep)}\n\n${callMark()}`, tree: tree.sha, parents: [baseSha] },
       });
-      await req(`${repo}/git/refs`, 'git.refs.create', { method: 'POST', body: { ref: `refs/heads/${branch}`, sha: commit.sha } });
-      const pr = await withBranchCleanup(
+      const newBranch: NewBranch = {
+        name: branch,
+        repository: input.repository,
+        // The mark is part of the commit, so no other call makes a commit of the same id.
+        look: async () => ((await headOf(branch)) === commit.sha && commit.sha ? 'ours' : 'other'),
+        // https://docs.github.com/en/rest/pulls/pulls#list-pull-requests (`head` is `owner:branch`).
+        hasChangeRequest: async () => {
+          const open = await req<unknown[]>(`${repo}/pulls`, 'pulls.list', { query: { head: `${input.repository.split('/')[0]}:${branch}`, state: 'open' } });
+          return !Array.isArray(open) || open.length > 0;
+        },
         // https://docs.github.com/en/rest/git/refs#delete-a-reference
-        () => req(`${repo}/git/refs/heads/${branch}`, 'git.refs.delete', { method: 'DELETE', responseType: 'none' }),
-        () =>
-          req<{ number?: number; node_id?: string; html_url?: string }>(`${repo}/pulls`, 'pulls.create', {
-            method: 'POST',
-            body: { title: titleOf(input, keep), head: branch, base, body: describe(input, keep, prefixes) },
-          }),
-      );
+        delete: () => req(`${repo}/git/refs/heads/${branch}`, 'git.refs.delete', { method: 'DELETE', responseType: 'none' }),
+      };
+      try {
+        await req(`${repo}/git/refs`, 'git.refs.create', { method: 'POST', body: { ref: `refs/heads/${branch}`, sha: commit.sha } });
+      } catch (err) {
+        await abandonWrite(err, newBranch);
+      }
+      let pr: { number?: number; node_id?: string; html_url?: string };
+      try {
+        pr = await req<{ number?: number; node_id?: string; html_url?: string }>(`${repo}/pulls`, 'pulls.create', {
+          method: 'POST',
+          body: { title: titleOf(input, keep), head: branch, base, body: describe(input, keep, prefixes) },
+        });
+      } catch (err) {
+        return abandon(err, newBranch, await lookAt(newBranch));
+      }
       const warnings: string[] = [];
       if (input.labels?.length) {
         // The pull request exists: a label problem (unknown label, permission) must not hide it from the caller.
@@ -520,9 +641,11 @@ export function createGithubGitOpsProvider(
       }
       let autoMerge: GitOpsChangeResult['autoMerge'];
       if (input.autoMerge === true) {
-        const merge = await askAutoMerge(async () =>
-          pr.node_id && commit.sha ? githubAutoMerge(input.repository, base, pr.number, pr.node_id, commit.sha) : notMerged('pull request identity unknown'),
-        );
+        const merge: AutoMergeOutcome = versioned(input)
+          ? await askAutoMerge(async () =>
+              pr.node_id && commit.sha ? githubAutoMerge(input.repository, base, pr.number, pr.node_id, commit.sha) : notMerged('pull request identity unknown'),
+            )
+          : { autoMerge: 'unsupported_or_blocked', warnings: [UNVERSIONED] };
         autoMerge = merge.autoMerge;
         warnings.push(...(merge.warnings ?? []));
       }
@@ -558,5 +681,5 @@ export function createGithubGitOpsProvider(
       }
       return { state: githubState(list), url: prUrl ? `${prUrl}/checks` : undefined, raw: list.map(r => r.conclusion ?? r.status).join(',') };
     },
-  };
+  });
 }
