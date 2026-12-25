@@ -89,28 +89,36 @@ Before you start:
   npm asks for 2FA only when it holds the terminal).
 - **Stop** at the first error or `STOP` line, and do not go on to the next step. Once the cause is fixed, run the same
   block again; each step says when something else is needed.
+- Before anything that cannot be undone, the command lists what it will do, the registry and the npm account, then asks
+  `Type yes to go on:`. Read the list; type `yes`, or anything else to stop with nothing done.
+- The registry may take a few minutes to show a change. When a command says that something does not show yet, wait five
+  minutes and run it again; do not conclude that it is gone, or done.
+- If a command says that npm does not say who is signed in, or npm answers `E401` or `ENEEDAUTH`: run step 4 again,
+  then the block.
 - npm warns about an `Unknown publishConfig config` when it sends a package: expected.
-- Everything is kept in `~/gcp-core-release`: the clone (`repo`), the tarballs (`packed`) and `trusted.txt`, the
-  packages that have their trusted publisher. Do not delete it before step 12. A new terminal loses nothing.
+- Everything is kept in `~/gcp-core-release`: the clone (`repo`), the npm of this publication (`npm`), the tarballs
+  (`packed`) and `trusted.txt`, the packages noted as having their trusted publisher (always compared with what npm
+  lists). Do not delete it before step 12. A new terminal loses nothing.
 - Merge nothing else into `master` between step 2 and step 11.
 
 ### Prepare (both ways)
 
-1. Check the tools and clone. Node must be 24.15 or later; `gh` must be signed in.
+1. Check the tools and clone. Node must be 24.15 or later; `gh` must be signed in. `npm stage` and `npm trust` need
+   npm 11.15 or later: it is installed in the folder of this publication, not globally, so it needs no other rights.
 
    ```bash
    node -v
    gh auth status
-   npm install -g 'npm@^11.15.0'
-   npm -v
-   npm config get registry
-   npm config get @gcp-backstage:registry
+   mkdir -p "$HOME/gcp-core-release" &&
+   npm install --prefix "$HOME/gcp-core-release/npm" 'npm@^11.15.0'
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" -v
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" config get registry
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" config get @gcp-backstage:registry
    ```
 
    You must see `v24.`, a signed-in account, npm `11.15` or later, `https://registry.npmjs.org/`, then `undefined`.
 
    ```bash
-   mkdir -p "$HOME/gcp-core-release" &&
    git clone https://github.com/gcp-backstage-plugins/backstage-gcp-core.git "$HOME/gcp-core-release/repo"
    ```
 
@@ -164,8 +172,8 @@ Before you start:
 4. Sign in to npm.
 
    ```bash
-   npm login &&
-   npm whoami
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" login &&
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" whoami
    ```
 
    You must see your npm user name.
@@ -183,7 +191,7 @@ version: it only serves to create the package. Try it on `common` alone, and go 
    node scripts/release/first.cjs stage common
    ```
 
-   You must see `versions: 0.0.0-stage;` and a line `staged:` with the bootstrap version.
+   Type `yes` when asked. You must see `versions: 0.0.0-stage;` and a line `staged:` with the bootstrap version.
 
 6. Reject what is staged, and check that the package stays.
 
@@ -194,9 +202,10 @@ version: it only serves to create the package. Try it on `common` alone, and go 
 
    You must see `has been rejected`, then `versions: 0.0.0-stage;`.
 
-7. Give it its trusted publisher. npm shows the settings and asks `Do you want to proceed? (y/N)`: check the file
-   `release.yml`, the repository, the environment `npm-publish`, the permission `publish`, then type `y` (Enter alone
-   means no).
+7. Give it its trusted publisher. The command asks for `yes`, then npm shows the settings and asks
+   `Do you want to proceed? (y/N)`: check the file `release.yml`, the repository, the environment `npm-publish`, the
+   permission `publish`, then type `y` (Enter alone means no). If npm cannot list the existing publishers without 2FA,
+   the command shows npm's list and asks what it holds: for a package never configured, it is empty, so type `no`.
 
    ```bash
    cd "$HOME/gcp-core-release/repo" &&
@@ -236,7 +245,15 @@ version: it only serves to create the package. Try it on `common` alone, and go 
 
 A publication cannot be undone.
 
-9. Publish the bootstrap pre-release of the packages that need it, dependencies first.
+9. Publish the bootstrap pre-release of the packages that need it, dependencies first. Try it on `common` alone:
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs bootstrap common
+   ```
+
+   You must see the list, `common` and no other package, type `yes`, then `published` (or `skipped`). Check its page on
+   npmjs.com. Then the others:
 
    ```bash
    cd "$HOME/gcp-core-release/repo" &&
@@ -251,6 +268,18 @@ A publication cannot be undone.
    cd "$HOME/gcp-core-release/repo" &&
    node scripts/release/cli.cjs pack --out ../packed-1 --prerelease bootstrap.1
    ```
+
+   You must see `Pack check: OK. Nothing was published.` If it stopped before that line, run this, then the block above
+   again:
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   git restore plugins &&
+   git clean -fd plugins &&
+   rm -rf ../packed-1
+   ```
+
+   Then:
 
    ```bash
    cd "$HOME/gcp-core-release/repo" &&
@@ -267,8 +296,9 @@ A publication cannot be undone.
     You must see all four names after `Trusted publisher recorded for:`. On npmjs.com instead: package, Settings,
     Trusted publishing, GitHub Actions; organization `gcp-backstage-plugins`, repository `backstage-gcp-core`, workflow
     `release.yml`, environment `npm-publish`, and allow `npm publish` (the website only allows staged publishing by
-    default), then `node scripts/release/first.cjs trusted` with the name of the package. npm does not check these
-    values when saving: a typo only shows at the publication.
+    default), then `node scripts/release/first.cjs trusted` with the name of the package, then the block above, which
+    compares it with what npm lists. npm does not check these values when saving: a typo of yours only shows at the
+    publication.
 
 ### Then, either way
 
@@ -299,21 +329,23 @@ A publication cannot be undone.
     node scripts/release/first.cjs show
     ```
 
-    Each package must show the real version, `"latest"` naming it, and `trusted publisher: recorded`. Its page on
-    npmjs.com shows the provenance. If you took the bootstrap way, even for one package, retire its versions:
+    Each package must show the real version, `"latest"` naming it, and `trusted publisher: configured (npm)` (or npm's
+    own list, to read, when npm asks for 2FA to give it). Its page on npmjs.com shows the provenance. If you took the
+    bootstrap way, even for one package, retire its versions:
 
     ```bash
     cd "$HOME/gcp-core-release/repo" &&
     node scripts/release/first.cjs retire
     ```
 
-    You must see every `-bootstrap` version followed by `(deprecated)`, and no `bootstrap` dist-tag.
+    Type `yes` after reading the list. You must see every `-bootstrap` version followed by `(deprecated)`, and no
+    `bootstrap` dist-tag.
 
 13. Close the door: on each of the four packages, Settings, Publishing access, "Require two-factor authentication and
     disallow tokens". Then sign out:
 
     ```bash
-    npm logout
+    "$HOME/gcp-core-release/npm/node_modules/.bin/npm" logout
     ```
 
 ### What npm's pages do not say
@@ -371,8 +403,40 @@ Packages published before the failure stay; because dependencies go first, each 
 - After a change in the code, or a new run that says a version is "already on the registry with other content":
   nothing was published by that run. Release a new patch version. A version number can never be reused, even after an
   unpublish ([npm publish](https://docs.npmjs.com/cli/v11/commands/npm-publish)).
-- `ENEEDAUTH` or "Unable to authenticate": compare the trusted publisher of that package with step 7 or 10, or recreate it if
-  it expired.
+- `ENEEDAUTH` or "Unable to authenticate": the trusted publisher of that package is wrong or has expired: below.
+
+### A trusted publisher that is wrong or expired
+
+One package at a time; `common` here, for another change the line `p=common`. See what npm holds (the first block
+needs the npm of step 1, and a login: step 4):
+
+```bash
+cd "$HOME/gcp-core-release/repo" &&
+p=common &&
+"$HOME/gcp-core-release/npm/node_modules/.bin/npm" trust list "@gcp-backstage/backstage-plugin-gcp-core-$p"
+```
+
+If it lists a publisher, revoke it: the block asks for the `id` shown above.
+
+```bash
+cd "$HOME/gcp-core-release/repo" &&
+p=common &&
+n="@gcp-backstage/backstage-plugin-gcp-core-$p" &&
+printf 'id to revoke: ' &&
+read -r id &&
+"$HOME/gcp-core-release/npm/node_modules/.bin/npm" trust revoke "$n" --id "$id"
+```
+
+Then forget what was noted and configure it again (the checks of step 7):
+
+```bash
+cd "$HOME/gcp-core-release/repo" &&
+p=common &&
+node scripts/release/first.cjs forget "$p" &&
+node scripts/release/first.cjs trust "$p"
+```
+
+Then publish as above (re-run of the failed jobs).
 
 ## What someone installing from npm gets
 
