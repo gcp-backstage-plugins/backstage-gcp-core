@@ -5,7 +5,7 @@
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { keepable, trustedField } from '../helpers/trustedFields';
 import { planMutations } from './mutations';
-import { mutationFailure, refusal } from './refusals';
+import { MutationFailed, refusal } from './refusals';
 import type { GitOpsChangeRequestInput } from './types';
 import { assertNotMoved, expectedVersions } from './versions';
 
@@ -44,7 +44,12 @@ export async function orUndefined<T>(p: Promise<T>): Promise<T | undefined> {
  * Plans the change on the files of one commit, after checking that those the caller read are unchanged there. The
  * branch is then created from that same commit, so what is written is never older than what it is written on.
  */
-export async function planAt(input: GitOpsChangeRequestInput, read: (path: string) => Promise<{ content: string; version?: string } | undefined>) {
+export async function planAt(
+  input: GitOpsChangeRequestInput,
+  read: (path: string) => Promise<{ content: string; version?: string } | undefined>,
+  /** Throws when nothing can be a file at a path to change, where the read found none. */
+  absent?: (path: string) => Promise<void>,
+) {
   const expected = expectedVersions(input, repoPath);
   const cache = new Map<string, ReturnType<typeof read>>();
   const cached = (path: string) => {
@@ -62,11 +67,15 @@ export async function planAt(input: GitOpsChangeRequestInput, read: (path: strin
       try {
         return m.apply(current);
       } catch (error) {
-        throw mutationFailure(error, m.path);
+        throw new MutationFailed(m.path, error);
       }
     },
   }));
-  return planMutations(mutations, async path => (await cached(path))?.content);
+  return planMutations(mutations, async path => {
+    const file = await cached(path);
+    if (!file) await absent?.(path);
+    return file?.content;
+  });
 }
 
 /** A change never replaces a symbolic link (git mode 120000): the link would be lost, or point to nowhere. */
@@ -79,6 +88,10 @@ export const linkedDirectory = (link: string, repository: string) =>
 
 export const notAFile = (path: string) => refusal('INVALID_REQUEST', `${path} is not a file`, 'not_a_file', [path]);
 
+/** A submodule or a file stands where a directory is needed. */
+export const notADirectory = (at: string, path: string) =>
+  refusal('INVALID_REQUEST', `${at} is not a directory, so ${path} cannot be a file`, 'not_a_file', [at]);
+
 /** The mode of a changed file cannot be checked, so it may be a symbolic link or an executable: nothing is written. */
 export const modeUnknown = (path: string, why: string, reason: 'listing_truncated' | 'listing_too_large') =>
   refusal('UPSTREAM_ERROR', `${path}: ${why}, so its mode cannot be checked; nothing was written`, reason, [path]);
@@ -86,6 +99,25 @@ export const modeUnknown = (path: string, why: string, reason: 'listing_truncate
 /** The branch to create is already there; it is never written to nor deleted. */
 export const branchExists = (branch: string, repository: string) =>
   refusal('CONFLICT', `Branch ${branch} already exists in ${repository}`, 'branch_exists');
+
+/**
+ * A branch is a path of references: it cannot be created beside one named like a part of it, nor above one. `taken`
+ * reads one branch; `below` says whether any starts with the prefix.
+ */
+export async function assertBranchFree(
+  branch: string,
+  repository: string,
+  taken: (name: string) => Promise<unknown>,
+  below: (prefix: string) => Promise<unknown>,
+): Promise<void> {
+  const parts = branch.split('/');
+  for (let n = parts.length; n > 0; n--) {
+    const name = parts.slice(0, n).join('/');
+    if (await orUndefined(taken(name))) throw branchExists(name, repository);
+  }
+  const under = await orUndefined(below(`${branch}/`));
+  if (Array.isArray(under) && under.length > 0) throw branchExists(`${branch}/…`, repository);
+}
 
 /**
  * The plugin's own fields, checked against their strict format (helpers/trustedFields) and then written byte for

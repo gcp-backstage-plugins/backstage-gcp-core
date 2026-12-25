@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
-import { previewOfReads, refusal } from './refusals';
+import { previewOfReads, refusal, rethrow } from './refusals';
 import type { planMutations } from './mutations';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
 
@@ -64,7 +64,7 @@ const previews = new WeakMap<GcpGitOpsProvider['openChangeRequest'], Preview>();
 export function builtIn<P extends GcpGitOpsProvider>(provider: P, preview?: Preview): P {
   builtIns.add(provider.openChangeRequest);
   if (preview) {
-    previews.set(provider.openChangeRequest, preview);
+    previews.set(provider.openChangeRequest, input => preview(input).catch(rethrow));
     Object.defineProperty(provider, 'previewChangeRequest', {
       value: (input: GitOpsChangeRequestInput) => previewOfReads(input, () => preview(input)),
     });

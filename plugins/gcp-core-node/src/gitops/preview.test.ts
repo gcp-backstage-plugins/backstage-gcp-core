@@ -9,6 +9,7 @@ import { join } from 'path';
 /* eslint-enable no-restricted-imports */
 import { ConfigReader } from '@backstage/config';
 import { mockServices } from '@backstage/backend-test-utils';
+import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { createGcpCoreService } from '../service';
 import { shadowGitOpsProvider } from '../service/shadowProviders';
 import type { FetchLike } from '../auth/http';
@@ -204,6 +205,20 @@ describe.each(FORGES)('$name: preview of a change request', forge => {
       expect(copy.previewChangeRequest).toBeUndefined();
     });
 
+    it('a preview of the adopter that throws is a refusal, not an exception', async () => {
+      const simulated = createSimulatedGitOpsProvider();
+      const provider: GcpGitOpsProvider = {
+        ...simulated,
+        previewChangeRequest: async () => {
+          throw new Error('secret text of the provider');
+        },
+      };
+      const wrapped = shadowGitOpsProvider(provider, { shadowMode: false, logger: mockServices.logger.mock() });
+      const result = await wrapped.previewChangeRequest!(input([add]));
+      expect(result).toMatchObject({ status: 'refused', files: [], refusal: { reason: 'unexpected' }, notChecked: NOT_CHECKED });
+      expect(result.refusal!.message).not.toContain('secret');
+    });
+
     it('a provider of the adopter with the method is asked, after the versions it may ignore', async () => {
       const own = jest.fn(async () => ({ status: 'ready' as const, files: [], notChecked: [] }));
       const simulated = createSimulatedGitOpsProvider({ files: { 'o/iac': { a: '1' } } });
@@ -219,6 +234,161 @@ describe.each(FORGES)('$name: preview of a change request', forge => {
       expect(own).toHaveBeenCalledTimes(1);
       expect(provider.openChangeRequest).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe.each(FORGES)('$name: what stands at a path, or above it', forge => {
+  let repo: GitRepo;
+  beforeEach(() => {
+    repo = createGitRepo({ 'top.txt': 'x\n' });
+  });
+  afterEach(() => repo.remove());
+
+  /** One entry of each git mode at `at`, or none. */
+  const ENTRIES: Record<string, (at: string) => void> = {
+    '100644': at => repo.push('main', { [at]: 'x\n' }),
+    '100755': at => {
+      repo.push('main', { [at]: 'x\n' });
+      repo.makeExecutable('main', at);
+    },
+    '120000': at => repo.symlink('main', at, 'top.txt'),
+    '040000': at => repo.push('main', { [`${at}/inside.txt`]: 'x\n' }),
+    '160000': at => repo.submodule('main', at),
+    absent: () => {},
+  };
+  const change = (mutation: FileMutation): GitOpsChangeRequestInput => ({
+    repository: forge.repository,
+    branch: BRANCH,
+    title: 't',
+    description: 'd',
+    actorEmail: 'dev@example.com',
+    mutations: [mutation],
+  });
+  const write = (path: string) => replaceFileMutation(path, 'new\n');
+
+  // [mode of the entry, where the change is made relative to it, write or delete, what is answered]
+  const AT: Array<[string, string, string]> = [
+    ['100644', 'ready', 'ready'],
+    ['100755', 'ready', 'ready'],
+    ['120000', 'symlink', 'ready'],
+    ['040000', 'not_a_file', 'not_a_file'],
+    ['160000', 'not_a_file', 'not_a_file'],
+    ['absent', 'ready', 'no_change'],
+  ];
+  const BELOW: Array<[string, string, string]> = [
+    ['100644', 'not_a_file', 'not_a_file'],
+    ['100755', 'not_a_file', 'not_a_file'],
+    ['120000', 'linked_directory', 'linked_directory'],
+    ['040000', 'ready', 'no_change'],
+    ['160000', 'not_a_file', 'not_a_file'],
+    ['absent', 'ready', 'no_change'],
+  ];
+  const cases = [
+    ...AT.flatMap(([mode, w, d]) => ['sub/entry', 'entry'].flatMap(at => [[mode, 'at', at, at, 'write', w], [mode, 'at', at, at, 'delete', d]])),
+    ...BELOW.flatMap(([mode, w, d]) =>
+      ['sub/entry', 'entry'].flatMap(at =>
+        [`${at}/child.txt`, `${at}/deeper/child.txt`].flatMap(path => [[mode, 'below', at, path, 'write', w], [mode, 'below', at, path, 'delete', d]]),
+      ),
+    ),
+  ];
+
+  it.each(cases)('%s %s %s, %s: %s gives %s', async (mode, _where, at, path, operation, expected) => {
+    ENTRIES[mode](at);
+    const request = change(operation === 'write' ? write(path) : deleteFileMutation(path));
+    const host = forge.fake(repo);
+    const provider = forge.create(host.fetch, false);
+    const preview = await provider.previewChangeRequest!(request);
+    expect(preview.refusal?.reason ?? preview.status).toBe(expected);
+    const opened = await provider.openChangeRequest(request).then(
+      r => (r.status === 'opened' ? 'ready' : r.status),
+      e => e.details?.reason ?? e.message,
+    );
+    expect(opened).toBe(expected);
+    // Only what is ready is written.
+    expect(host.seen.some(s => s.method !== 'GET')).toBe(expected === 'ready');
+  });
+
+  it('a branch cannot be made beside another that is part of its name, either way', async () => {
+    for (const taken of ['gcp-core', `${BRANCH}/more`]) {
+      repo.setBranch(taken, repo.resolve('main')!);
+      const host = forge.fake(repo);
+      const provider = forge.create(host.fetch, false);
+      expect(await provider.previewChangeRequest!(change(write('top.txt')))).toMatchObject({ refusal: { reason: 'branch_exists' } });
+      await expect(provider.openChangeRequest(change(write('top.txt')))).rejects.toMatchObject({ details: { reason: 'branch_exists' } });
+      expect(host.seen.filter(s => s.method !== 'GET')).toEqual([]);
+      repo.deleteBranch(taken);
+    }
+  });
+
+  class FileChanged extends GcpCoreError {}
+  it.each<[string, () => unknown, object | undefined]>([
+    ['a string', () => 'the file changed', undefined],
+    ['an error with its own reason', () => Object.assign(new Error('changed'), { details: { reason: 'file-changed' } }), { reason: 'file-changed' }],
+    ['a subclass with its own reason', () => new FileChanged('CONFLICT', 'changed', { reason: 'file-changed' }), { reason: 'file-changed' }],
+    ['a subclass without one', () => new FileChanged('CONFLICT', 'changed'), undefined],
+    ['an error with other details', () => Object.assign(new Error('changed'), { details: { line: 3 } }), undefined],
+  ])('a mutation that throws %s: the preview says mutation_failed, the request throws that very value', async (_name, make, cause) => {
+    const thrown = make();
+    const request = change({
+      path: 'top.txt',
+      apply: () => {
+        throw thrown;
+      },
+    });
+    const provider = forge.create(forge.fake(repo).fetch, false);
+    const preview = await provider.previewChangeRequest!(request);
+    expect(preview.refusal).toMatchObject({ reason: 'mutation_failed', paths: ['top.txt'] });
+    expect(preview.refusal!.cause).toEqual(cause);
+    for (const shadowMode of [false, true]) {
+      const caught = await forge.create(forge.fake(repo).fetch, shadowMode).openChangeRequest(request).catch(e => e);
+      expect(caught).toBe(thrown);
+    }
+    const reason = (thrown as { details?: { reason?: string } }).details?.reason;
+    // A string holds no `details`.
+    const given = cause ? 'file-changed' : 'mutation_failed';
+    expect(reason).toBe(typeof thrown === 'object' ? given : undefined);
+  });
+});
+
+describe('GitLab: the calls a new file costs in a large directory (#130)', () => {
+  let repo: GitRepo;
+  beforeEach(() => {
+    repo = createGitRepo({ 'top.txt': 'x\n' });
+  });
+  afterEach(() => repo.remove());
+
+  it.each<[number, 'files' | 'directories', string, number]>([
+    [1200, 'files', 'big/new.txt', 4],
+    [10050, 'files', 'big/new.txt', 4],
+    [1200, 'directories', 'big/new/new.txt', 5],
+    [10050, 'directories', 'big/new/new.txt', 5],
+  ])('%i %s, a new file %s: %i calls to check it', async (count, kind, path, calls) => {
+    repo.fill('main', 'big', count, kind);
+    const host = fakeGitlab(repo);
+    const provider = createGitlabGitOpsProvider({ baseUrl: 'https://git.example.com', token: 't', shadowMode: false, fetch: host.fetch, sleep });
+    const result = await provider.previewChangeRequest!({
+      repository: 'grp/iac',
+      branch: 'change',
+      title: 't',
+      description: 'd',
+      actorEmail: 'dev@example.com',
+      mutations: [replaceFileMutation(path, 'x\n')],
+    });
+    expect(result.status).toBe('ready');
+    const checking = host.seen.filter(s => /\/repository\/(tree|commits|files\/)/.test(s.path));
+    expect(checking).toHaveLength(calls);
+    expect(checking.filter(s => s.path.endsWith('/tree')).every(s => s.query.per_page === '1')).toBe(true);
+    // The count holds the read of the file itself.
+  });
+
+  it('a new file that a listing shows to be a link is refused', async () => {
+    repo.symlink('main', 'env', 'top.txt');
+    const host = fakeGitlab(repo);
+    // The files API would serve a link: here it answers that there is nothing.
+    host.state.hook = call => (call.endsWith('/repository/files/env') ? { status: 404 } : undefined);
+    const provider = createGitlabGitOpsProvider({ baseUrl: 'https://git.example.com', token: 't', shadowMode: false, fetch: host.fetch, sleep });
+    const request = { repository: 'grp/iac', branch: 'change', title: 't', description: 'd', actorEmail: 'dev@example.com', mutations: [replaceFileMutation('env', 'y')] };
+    expect(await provider.previewChangeRequest!(request)).toMatchObject({ refusal: { reason: 'symlink', paths: ['env'] } });
   });
 });
 
@@ -256,12 +426,12 @@ describe('the simulated provider previews as it opens', () => {
 describe('the reads of a preview cannot write: by construction', () => {
   // These modules receive a `ReadOnlyGet`, which takes no method and no body. Importing the HTTP client, the providers
   // or anything that sends would be the only way round it: this test refuses a new import until it is looked at.
-  const ALLOWED = ['@gcp-backstage/backstage-plugin-gcp-core-common', './plan', './refusals', './mutations', './versions', './types', '../helpers/trustedFields'];
+  const ALLOWED = ['node:crypto', '@gcp-backstage/backstage-plugin-gcp-core-common', './plan', './refusals', './mutations', './versions', './types', '../helpers/trustedFields'];
 
-  it.each(['gitlabReads.ts', 'githubReads.ts', 'plan.ts', 'refusals.ts'])('%s', file => {
+  it.each(['gitlabReads.ts', 'githubReads.ts', 'plan.ts', 'refusals.ts', 'versions.ts', 'mutations.ts'])('%s', file => {
     const source = readFileSync(join(__dirname, file), 'utf8');
     const imported = [...source.matchAll(/(?:from|import\()\s*'([^']+)'/g)].map(m => m[1]);
     expect(imported.filter(name => !ALLOWED.includes(name))).toEqual([]);
-    expect(source).not.toMatch(/\bfetch\s*\(|method:\s*'(POST|PUT|PATCH|DELETE)'/);
+    expect(source).not.toMatch(/\bfetch\b|XMLHttpRequest|\brequire\(|method:\s*'(POST|PUT|PATCH|DELETE)'/);
   });
 });

@@ -1,10 +1,11 @@
 /** The reads of the GitHub provider: what `openChangeRequest` checks before it writes, and nothing that writes. */
 import { GcpCoreError } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import {
-  branchExists,
+  assertBranchFree,
   branchName,
   linkedDirectory,
   modeUnknown,
+  notADirectory,
   notAFile,
   orUndefined,
   planAt,
@@ -77,7 +78,6 @@ export function createGithubReads(options: {
     const baseSha = await headOf(input.repository, branchName(base));
     if (!baseSha) throw new GcpCoreError('UPSTREAM_ERROR', `GitHub did not say which commit ${base} is on`);
     // Read at the commit the branch is built on (https://docs.github.com/en/rest/repos/contents, `ref`).
-    const files = await planAt(input, p => readContent(input.repository, p, baseSha, true));
     const entries: Array<Record<string, unknown>> = [];
     // Read only when a mode is to be looked at.
     let commit: Promise<{ tree?: { sha?: string } }> | undefined;
@@ -89,6 +89,30 @@ export function createGithubReads(options: {
       if (!hit) listings.set(sha, (hit = get<Entries>(`${repo}/git/trees/${sha}`, 'git.trees.get')));
       return hit;
     };
+    /**
+     * Where the contents API found no file and none can be made: a path below a link, a file or a submodule
+     * (the API answers 404 there). A directory or a submodule itself is answered as such, and refused by `readContent`.
+     */
+    const refuseAbsent = async (path: string) => {
+      const names = path.split('/');
+      let sha = await treeOfBase();
+      for (let i = 0; i < names.length && sha; i++) {
+        const read: Entries = await listing(sha);
+        const entry = read.tree?.find(e => e.path === names[i]);
+        const at = names.slice(0, i + 1).join('/');
+        const itself = at === path;
+        if (!entry) {
+          // The entry of the path itself is not needed: the contents API answers for a directory or a submodule.
+          if (read.truncated && !itself) throw modeUnknown(path, 'GitHub truncated the listing of its directory', 'listing_truncated');
+          return;
+        }
+        if (entry.mode === '120000') throw itself ? symlinkRefused(at, input.repository) : linkedDirectory(at, input.repository);
+        if (itself && (entry.mode === '040000' || entry.mode === '160000')) throw notAFile(path);
+        if (!itself && entry.mode !== '040000') throw notADirectory(at, path);
+        sha = entry.sha;
+      }
+    };
+    const files = await planAt(input, p => readContent(input.repository, p, baseSha, true), refuseAbsent);
     /** `itself`: the entry of the file is looked at too, not only the directories on its way. */
     const modeOf = async (path: string, itself: boolean) => {
       const names = path.split('/');
@@ -130,8 +154,14 @@ export function createGithubReads(options: {
       const planned = await plan(input);
       // Only a change that would be written needs a branch.
       const branch = planned.files.length > 0 ? branchName(input.branch) : input.branch;
-      if (planned.files.length > 0 && (await orUndefined(get(gitRef(input.repository, branch), 'git.refs.get')))) {
-        throw branchExists(branch, input.repository);
+      if (planned.files.length > 0) {
+        await assertBranchFree(
+          branch,
+          input.repository,
+          name => get(gitRef(input.repository, name), 'git.refs.get'),
+          // https://docs.github.com/en/rest/git/refs#list-matching-references
+          under => get(`${repoUrl(input.repository)}/git/matching-refs/heads/${under}`, 'git.refs.matching'),
+        );
       }
       return { ...planned, keep, branch };
     } catch (error) {

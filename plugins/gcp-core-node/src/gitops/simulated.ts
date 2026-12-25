@@ -8,7 +8,7 @@ import {
 } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
 import { branchExists, planAt } from './plan';
-import { refusal } from './refusals';
+import { refusal, rethrow } from './refusals';
 import { blobVersion, builtIn, UNVERSIONED, versioned } from './versions';
 
 /** Seed files and shadow mode of the simulated GitOps provider. */
@@ -89,7 +89,7 @@ export function createSimulatedGitOpsProvider(options: SimulatedGitOpsOptions = 
       return { content, commitSha: lastCommit.get(`${repository}#${path}`) ?? commitSha(repository, 0), version: blobVersion(content) };
     },
     async openChangeRequest(input) {
-      const files = await check(input);
+      const files = await check(input).catch(rethrow);
       if (files.length === 0) return { status: 'no_change', files };
       if ((options.shadowMode ?? false) !== false) return { status: 'shadow_skip', files };
       const autoMerge = versioned(input)

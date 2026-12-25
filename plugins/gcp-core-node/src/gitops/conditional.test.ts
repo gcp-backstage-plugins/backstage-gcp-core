@@ -531,8 +531,8 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
     it('lists a directory once, however many of its files are checked', async () => {
       repo.push('main', { 'env/one.txt': '1', 'env/two.txt': '2' });
       const g = setup();
-      await g.provider.openChangeRequest(input([replaceFileMutation('env/one.txt', 'a'), replaceFileMutation('env/two.txt', 'b'), replaceFileMutation('env/three.txt', 'c')]));
-      expect(listings(g.seen).sort()).toEqual(['#1', 'env#1']);
+      await g.provider.openChangeRequest(input([replaceFileMutation('env/one.txt', 'a'), replaceFileMutation('env/two.txt', 'b')]));
+      expect(listings(g.seen)).toEqual(['env#1']);
     });
 
     it('a listing that answers 404 holds no link for a new file, and stops the change of an existing one', async () => {
@@ -609,7 +609,7 @@ describe.each(FORGES)('$name: a change request is opened only on the files as th
       await g.provider.openChangeRequest(input([addApi('y')]));
       expect(g.seen.filter(s => s.path.endsWith('/repository/tree'))).toEqual([]);
       await g.provider.openChangeRequest(input([replaceFileMutation('new.txt', 'n')], { branch: 'gcp-core/change-2' }));
-      expect(g.seen.filter(s => s.path.endsWith('/repository/tree')).map(s => s.query.path)).toEqual([undefined]);
+      expect(g.seen.filter(s => s.path.endsWith('/repository/tree')).map(s => [s.query.path, s.query.per_page])).toEqual([['new.txt', '1']]);
     });
   }
 

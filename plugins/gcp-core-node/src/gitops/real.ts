@@ -9,7 +9,7 @@ import { referencePrefixes, writtenValue } from '../helpers/trustedFields';
 import { createGithubReads } from './githubReads';
 import { createGitlabReads } from './gitlabReads';
 import { branchExists, branchName, notFound, repoPath, type ReadOnlyGet } from './plan';
-import { withReason } from './refusals';
+import { rethrow, withReason } from './refusals';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from './types';
 import { builtIn, UNVERSIONED, versioned } from './versions';
 
@@ -275,7 +275,7 @@ export function createGitlabGitOpsProvider(
       return (await readFileVersion(repo, path, ref))?.content;
     },
     async openChangeRequest(input) {
-      const { keep, base, head, branch, files } = await reads.check(input);
+      const { keep, base, head, branch, files } = await reads.check(input).catch(rethrow);
       const branchUrl = (name: string) => reads.branchUrl(input.repository, name);
       type Branch = { commit?: { id?: string; parent_ids?: string[]; message?: string } };
       if (files.length === 0) return { status: 'no_change', files };
@@ -481,7 +481,7 @@ export function createGithubGitOpsProvider(
     },
     async openChangeRequest(input) {
       const repo = repoUrl(input.repository);
-      const { keep, base, baseSha, treeOfBase, branch, files, entries } = await reads.check(input);
+      const { keep, base, baseSha, treeOfBase, branch, files, entries } = await reads.check(input).catch(rethrow);
       if (files.length === 0) return { status: 'no_change', files };
       if (options.shadowMode !== false) return { status: 'shadow_skip', files };
       return typedErrors<GitOpsChangeResult>(async () => {

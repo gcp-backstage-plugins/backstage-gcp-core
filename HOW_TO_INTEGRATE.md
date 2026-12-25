@@ -175,8 +175,12 @@ for group reads.
     `repository_rules`, plus `labels` and `auto_merge` when asked. A provider of the adopter without the method leaves
     it absent (`undefined`): say "not checked" then, never call `openChangeRequest` to find out. One that writes its own
     preview answers for what it does: gcp-core cannot prove that it only reads.
-    The errors of `openChangeRequest` carry the same value in `details.reason`; a mutation that throws keeps its own
-    error class and message, with `details.reason: 'mutation_failed'`. GitHub's rate limit answered as 403 is
+    The errors of `openChangeRequest` carry the same value in `details.reason`. A mutation that throws is the one
+    exception: the preview says `mutation_failed` (with the mutation's own reason in `refusal.cause.reason`), and
+    `openChangeRequest` throws the very value the mutation threw, class, message and own `details.reason` included;
+    `mutation_failed` is added only to an error that had none.
+    `not_a_file` covers a directory, a submodule, and a path below a file or a submodule, whether the change writes or
+    deletes. `branch_exists` covers a branch that keeps the new one from being made (`a` when `a/b` is asked). GitHub's rate limit answered as 403 is
     `rate_limited` when the headers say so.
   - **GitOps: the change is opened on the files as they were read.** The built-in providers resolve the commit of the
     target branch once, read every file at that commit and create the source branch from it (GitLab `start_sha`, GitHub
@@ -201,7 +205,12 @@ for group reads.
     points to. GitHub keeps the executable bit, and a change is refused when its truncated listing hides the mode of a
     file. The preview of shadow mode reads the same things and announces the same refusals. On GitLab, a mutation that
     parses the content (JSON) may fail on a link with its parse error instead; nothing is written there either.
-    A copy of `GcpCoreService.gitops` (`{ ...gitops }`) does not carry `honoursExpectedVersions`.
+    A copy of `GcpCoreService.gitops` (`{ ...gitops }`) carries neither `honoursExpectedVersions` nor
+    `previewChangeRequest`: a plugin that builds its own object from the provider forwards both, and only if it leaves
+    `openChangeRequest` as it is.
+    For a new file, GitLab is asked one call per directory level with one entry per listing, then one for the history of
+    the path, whatever the size of the directories; a directory is paged through only to say what stands there, or for a
+    path that existed before.
     **Rules on commit messages.** With the built-in providers every commit message ends with a
     `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
     last line, otherwise every change request is refused (nothing unsafe happens).

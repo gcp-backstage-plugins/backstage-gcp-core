@@ -49,6 +49,8 @@ describe('GitLab GitOps provider', () => {
       return { json: { content: b64('{"a":1}\n'), encoding: 'base64', last_commit_id: 'c0ffee' } };
     }
     if (method === 'GET' && url.pathname === `${P}/repository/files/env%2Fold.txt`) return { json: { content: b64('x'), encoding: 'base64', last_commit_id: 'c1' } };
+    // `env` is a directory: a new file below it needs no more than that.
+    if (method === 'GET' && url.pathname === `${P}/repository/tree` && url.searchParams.get('path') === 'env') return { json: [{ name: 'a.json', mode: '100644' }] };
     if (method === 'POST' && url.pathname === `${P}/repository/commits`) return { status: 201, json: { id: 'abc' } };
     if (method === 'POST' && url.pathname === `${P}/merge_requests`) return { status: 201, json: { iid: 9, web_url: 'https://gitlab.example.com/grp/iac/-/merge_requests/9' } };
     if (method === 'GET' && url.pathname === `${P}/merge_requests/9`) return { json: { state: 'merged', head_pipeline: { status: 'waiting_for_resource', web_url: 'https://gitlab.example.com/p/1' } } };
@@ -73,7 +75,7 @@ describe('GitLab GitOps provider', () => {
     });
     expect(r.status).toBe('opened');
     expect(r.changeRequest).toEqual({ repository: 'grp/iac', id: '9', url: 'https://gitlab.example.com/grp/iac/-/merge_requests/9', branch: 'gcp-core/change-1' });
-    const commit = seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body;
+    const commit = seen.find(s => s.method === 'POST' && s.url.pathname.endsWith('/repository/commits'))!.body;
     // The branch starts from the commit the files were read at, never from whatever the branch name points to by now.
     expect(commit).toMatchObject({ branch: 'gcp-core/change-1', start_sha: 'head1' });
     expect(unmarked(commit.commit_message)).toBe('Allow bigquery');
@@ -113,7 +115,7 @@ describe('GitLab GitOps provider', () => {
     expectInert(mr.title, 255);
     expectInert(mr.description, 10_000);
     expect(mr.description).toContain('Requested by: dev@example.com');
-    expectInert(seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body.commit_message, 10_000);
+    expectInert(seen.find(s => s.method === 'POST' && s.url.pathname.endsWith('/repository/commits'))!.body.commit_message, 10_000);
   });
 
   it('git trailers: none in the title, the commit message nor the description (a merge commit can carry each)', async () => {
@@ -128,7 +130,7 @@ describe('GitLab GitOps provider', () => {
     });
     const mr = seen.find(s => s.url.pathname.endsWith('/merge_requests') && s.method === 'POST')!.body;
     expect(mr.title.replace(ZW, '')).toBe(FORGED);
-    const message = unmarked(seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body.commit_message);
+    const message = unmarked(seen.find(s => s.method === 'POST' && s.url.pathname.endsWith('/repository/commits'))!.body.commit_message);
     for (const text of [mr.title, mr.description, message]) expect(text).not.toMatch(TRAILER_LINE);
     // A custom merge commit template that ends with the title (`%{title}`).
     expect(parsedTrailers(`Merge branch 'b' into 'main'\n\n${mr.title}\n`)).toBe('');
@@ -138,7 +140,7 @@ describe('GitLab GitOps provider', () => {
     const { fetch, seen } = host(route);
     const g = createGitlabGitOpsProvider({ baseUrl: 'https://gitlab.example.com', token: 't', shadowMode: false, fetch });
     await g.openChangeRequest({ ...input, title: FORGED, mutations: [replaceFileMutation('env/new.txt', 'n')] });
-    expect(unmarked(seen.find(s => s.url.pathname.endsWith('/repository/commits'))!.body.commit_message)).not.toMatch(TRAILER_LINE);
+    expect(unmarked(seen.find(s => s.method === 'POST' && s.url.pathname.endsWith('/repository/commits'))!.body.commit_message)).not.toMatch(TRAILER_LINE);
   });
 
   it('maps MR state and the head pipeline', async () => {

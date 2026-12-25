@@ -4,7 +4,7 @@ import type { CloudIdentityGroupsClient, ServiceUsageClient } from '../clients';
 import type { GcpGitOpsProvider, GitOpsChangeRequestInput } from '../gitops';
 import { planMutations } from '../gitops/mutations';
 import { repoPath } from '../gitops/plan';
-import { previewOfReads } from '../gitops/refusals';
+import { answered, previewOfReads } from '../gitops/refusals';
 import { assertNotMoved, expectedVersions, honoursVersions, previewOf, UNCHECKED, UNVERSIONED, versioned } from '../gitops/versions';
 import type { AuditLog } from '../helpers/audit';
 import { insideShadowWrite, isAuditAfterWriteError, shadowWrite } from '../helpers/shadowWrite';
@@ -208,7 +208,8 @@ export function shadowGitOpsProvider(provider: GcpGitOpsProvider, ctx: ShadowCon
           });
           if (moved.status === 'refused') return moved;
         }
-        return preview(input);
+        // One of the adopter's own that throws is a refusal too: this method never throws.
+        return answered(input, () => preview(input));
       },
     });
   }

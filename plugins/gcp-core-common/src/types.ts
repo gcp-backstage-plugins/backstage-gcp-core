@@ -100,9 +100,11 @@ export interface GitOpsChangeResult {
  * preview.
  *
  * - `symlink`: the file is a symbolic link; `linked_directory`: a directory on the way is one;
- * - `not_a_file`: the path is a directory or a submodule; `file_too_large`, `unreadable`: the forge gives no content;
+ * - `not_a_file`: the path is a directory or a submodule, or a file or a submodule stands where one of its directories
+ *   is needed; `file_too_large`, `unreadable`: the forge gives no content;
  * - `listing_truncated`, `listing_too_large`: the mode of the file cannot be checked;
- * - `file_moved`: not what `expectedVersions` says; `branch_exists`; `conflict`: any other;
+ * - `file_moved`: not what `expectedVersions` says; `branch_exists`: the branch, or one that keeps it from being made
+ *   (`a` beside `a/b`); `conflict`: any other;
  * - `mutation_failed`: a mutation threw on the current content; `invalid_request`: a field of the request;
  * - `unauthorised` (401), `forbidden` (403), `rate_limited`, `not_found` (the repository or branch, or no access to it),
  *   `unavailable`, `upstream_error`, `misconfigured`, `unexpected`.
@@ -136,6 +138,8 @@ export interface GitOpsRefusal {
   message: string;
   /** The files or the link it is about. */
   paths?: string[];
+  /** With `mutation_failed`: the reason the mutation itself gave in the `details` of what it threw. */
+  cause?: { reason: string };
 }
 
 /**
