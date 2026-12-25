@@ -26,7 +26,8 @@ In GitHub: Actions, "Release", run with `dry_run` ticked (the default), from any
 `packages` artifact of the run. The pack check also runs in CI. It refuses a test or fixture file, a file outside the
 allow-list (`dist/`, `README.md`, `LICENSE`, `NOTICE`, `package.json`, the declared configuration schema, and the
 other files and directories `files` names, such as `migrations/`; never `src/`). In those, only JavaScript,
-declarations and data files pass: no dotfile, key, secret, TypeScript source or `test/` directory. It also refuses an
+declarations and data files pass: no dotfile, key, secret or token file, TypeScript source, `test/` or `fixtures/`
+directory. It also refuses an
 unresolved `workspace:` range, a missing entry point and an absolute path.
 
 ## Settings, once
@@ -40,18 +41,31 @@ Only the operator can make these.
    the workflow checks it before building. As a repository admin:
 
    ```bash
-   REPO=gcp-backstage-plugins/backstage-gcp-core
-   gh api -X PUT "repos/$REPO/environments/npm-publish" --input - <<JSON
+   gh api -X PUT repos/gcp-backstage-plugins/backstage-gcp-core/environments/npm-publish --input - <<JSON
    {
      "prevent_self_review": false,
      "reviewers": [{ "type": "User", "id": $(gh api user --jq .id) }],
      "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
    }
    JSON
-   gh api -X POST "repos/$REPO/environments/npm-publish/deployment-branch-policies" -f name=master -f type=branch
+   gh api repos/gcp-backstage-plugins/backstage-gcp-core/environments/npm-publish/deployment-branch-policies --jq '.branch_policies[].name'
    ```
 
-   Then, in Settings, Environments, `npm-publish`, untick "Allow administrators to bypass configured protection rules".
+   The second command lists the branches already allowed. Only if `master` is not listed:
+
+   ```bash
+   gh api -X POST repos/gcp-backstage-plugins/backstage-gcp-core/environments/npm-publish/deployment-branch-policies -f name=master -f type=branch
+   ```
+
+   Check:
+
+   ```bash
+   gh api repos/gcp-backstage-plugins/backstage-gcp-core/environments/npm-publish --jq '[.protection_rules[].type], .deployment_branch_policy'
+   ```
+
+   You must see `required_reviewers` in the first answer and `"custom_branch_policies": true` in the second. Then, in
+   Settings, Environments, `npm-publish`, untick "Allow administrators to bypass configured protection rules" (again if
+   you ran the first command again).
 
 No GitHub Actions permission to create pull requests is needed.
 
@@ -66,120 +80,273 @@ sitting.
 | | Staged (recommended, try first) | Bootstrap (fallback) |
 |---|---|---|
 | What becomes public before the first real version | a placeholder `0.0.0-stage`, no code | a `X.Y.Z-bootstrap.0` pre-release with the code |
-| 2FA | to approve or reject the staged version | at each `npm publish` |
+| 2FA | to reject the staged version and to set the trusted publisher | at each `npm publish` and to set the trusted publisher |
 | Proven by npm's documentation | creating a new package; the rest [is not said](#what-npms-pages-do-not-say) | yes |
 
-Both start the same way:
+Before you start:
 
-1. Make and merge the release pull request ([A release](#a-release), **step 1 only**: do not start the workflow), so
-   that `master` holds the version to publish.
-2. Run the dry run on `master` and read the file lists.
-3. From a fresh clone of `master` (Node 24; `npm stage` and `npm trust` need npm 11.15 or later,
-   `npm install -g npm@^11.15.0`):
+- The commands run as they are in zsh and bash. Copy one block at a time, add nothing to it (no pipe, no redirection:
+  npm asks for 2FA only when it holds the terminal).
+- **Stop** at the first error or `STOP` line, and do not go on to the next step. Once the cause is fixed, run the same
+  block again; each step says when something else is needed.
+- Before anything that cannot be undone, the command lists what it will do, the registry and the npm account, then asks
+  `Type yes to go on:`. Read the list; type `yes`, or anything else to stop with nothing done.
+- The registry may take a few minutes to show a change. When a command says that something does not show yet, wait five
+  minutes and run it again; do not conclude that it is gone, or done.
+- If a command says that npm does not say who is signed in, or npm answers `E401` or `ENEEDAUTH`: run step 4 again,
+  then the block.
+- npm warns about an `Unknown publishConfig config` when it sends a package: expected.
+- Everything is kept in `~/gcp-core-release`: the clone (`repo`), the npm of this publication (`npm`), the tarballs
+  (`packed`) and `trusted.txt`, the packages noted as having their trusted publisher (always compared with what npm
+  lists). Do not delete it before step 12. A new terminal loses nothing.
+- Merge nothing else into `master` between step 2 and step 11.
+
+### Prepare (both ways)
+
+1. Check the tools and clone. Node must be 24.15 or later; `gh` must be signed in. `npm stage` and `npm trust` need
+   npm 11.15 or later: it is installed in the folder of this publication, not globally, so it needs no other rights.
 
    ```bash
-   git clone https://github.com/gcp-backstage-plugins/backstage-gcp-core.git && cd backstage-gcp-core
-   yarn install --immutable
-   OUT=$(mktemp -d)
-   node scripts/release/cli.cjs pack --out "$OUT" --prerelease bootstrap.0
-   npm login
+   node -v
+   gh auth status
+   mkdir -p "$HOME/gcp-core-release" &&
+   npm install --prefix "$HOME/gcp-core-release/npm" 'npm@^11.15.0'
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" -v
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" config get registry
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" config get @gcp-backstage:registry
    ```
+
+   You must see `v24.`, a signed-in account, npm `11.15` or later, `https://registry.npmjs.org/`, then `undefined`.
+
+   ```bash
+   git clone https://github.com/gcp-backstage-plugins/backstage-gcp-core.git "$HOME/gcp-core-release/repo"
+   ```
+
+   If it says the folder `repo` already exists, the clone is done: go on.
+
+2. Make the release pull request.
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   git switch -c chore/release &&
+   node scripts/release/cli.cjs version
+   ```
+
+   You must see the old and the new version, and the four packages. Run again: `already exists` means
+   `git switch chore/release` then the `version` command alone; `nothing to release` means it is done.
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   git add -A &&
+   git commit -m "chore(release): version the packages"
+   ```
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   git push -u origin chore/release &&
+   gh pr create --base master --head chore/release --title "chore(release): version the packages" --body "Direct-PR: release pull request (docs/RELEASING.md)."
+   ```
+
+   Have it reviewed, wait for green checks, merge it on GitHub.
+
+3. Pack from the merged `master`. This is the dry run: read the file lists.
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   git switch master &&
+   git pull --ff-only &&
+   node "$(sed -n 's/^yarnPath: *//p' .yarnrc.yml)" install --immutable &&
+   node scripts/release/cli.cjs pack --out ../packed --prerelease bootstrap.0
+   ```
+
+   You must see the new version followed by `-bootstrap.0`, four file lists, then
+   `Pack check: OK. Nothing was published.` If it stopped before that line, run this, then the block above again:
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   git restore plugins &&
+   git clean -fd plugins &&
+   rm -rf ../packed
+   ```
+
+4. Sign in to npm.
+
+   ```bash
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" login &&
+   "$HOME/gcp-core-release/npm/node_modules/.bin/npm" whoami
+   ```
+
+   You must see your npm user name.
 
 ### Staged way
 
 [Staged publishing](https://docs.npmjs.com/staged-publishing) of a package that does not exist creates it with the
-public placeholder `0.0.0-stage`; the staged files stay private until a 2FA approval. **Never approve** this staged
+public placeholder `0.0.0-stage`; the staged files stay private until a 2FA approval. **Never approve** a staged
 version: it only serves to create the package. Try it on `common` alone, and go on only if every check passes.
 
-4. Stage, then look at what the registry shows:
+5. Stage.
 
    ```bash
-   p=common
-   n="@gcp-backstage/backstage-plugin-gcp-core-$p"
-   npm stage publish "$OUT/gcp-backstage-backstage-plugin-gcp-core-$p"-*.tgz --access public --tag bootstrap
-   npm view "$n" versions dist-tags   # expected: 0.0.0-stage only
-   npm stage list "$n"                # note the stage id
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs stage common
    ```
 
-5. Reject the staged version, then check that the package is still there:
+   Type `yes` when asked. You must see `versions: 0.0.0-stage;` and a line `staged:` with the bootstrap version.
+
+6. Reject what is staged, and check that the package stays.
 
    ```bash
-   npm stage reject <stage-id>
-   npm view "$n" versions
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs reject common
    ```
 
-6. Give it its trusted publisher:
+   You must see `has been rejected`, then `versions: 0.0.0-stage;`.
+
+7. Give it its trusted publisher. The command asks for `yes`, then npm shows the settings and asks
+   `Do you want to proceed? (y/N)`: check the file `release.yml`, the repository, the environment `npm-publish`, the
+   permission `publish`, then type `y` (Enter alone means no). If npm cannot list the existing publishers without 2FA,
+   the command shows npm's list and asks what it holds: for a package never configured, it is empty, so type `no`.
 
    ```bash
-   npm trust github "$n" --file release.yml \
-     --repository gcp-backstage-plugins/backstage-gcp-core --environment npm-publish --allow-publish
-   npm trust list "$n"
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs trust common
    ```
 
-7. All three worked: repeat steps 4 to 6 with `p=node`, `p=backend`, then `p=react`, and go on at step 10. A step was
-   refused or showed something else than expected, or the package disappeared: reject whatever is still staged (`npm stage list`) and use the bootstrap way
-   for the packages that have no trusted publisher.
+   You must see `Trust configuration created successfully`, then `Trusted publisher recorded for:` with `common`.
+
+8. All three worked: the same for the three other packages, one block at a time, with the same checks.
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs stage node &&
+   node scripts/release/first.cjs reject node &&
+   node scripts/release/first.cjs trust node
+   ```
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs stage backend &&
+   node scripts/release/first.cjs reject backend &&
+   node scripts/release/first.cjs trust backend
+   ```
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs stage react &&
+   node scripts/release/first.cjs reject react &&
+   node scripts/release/first.cjs trust react
+   ```
+
+   Then go to step 11. If npm refused a step, showed something else than expected, or a package disappeared: run
+   `node scripts/release/first.cjs reject` with the name of that package, so that nothing stays staged, and take the
+   bootstrap way. It leaves out the packages that have their trusted publisher.
 
 ### Bootstrap way (fallback)
 
-A publication cannot be undone. Name **only** the packages that have no trusted publisher yet (all four if you did not
-go the staged way), in this order:
+A publication cannot be undone.
 
-```bash
-TODO="common node backend react"   # remove every package that passed step 6
-```
-
-8. Publish the bootstrap pre-release of those packages:
+9. Publish the bootstrap pre-release of the packages that need it, dependencies first. Try it on `common` alone:
 
    ```bash
-   for p in $TODO; do
-     npm publish "$OUT/gcp-backstage-backstage-plugin-gcp-core-$p"-*.tgz --access public --tag bootstrap || break
-   done
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs bootstrap common
    ```
 
-   If one fails, remove the published ones from `TODO` and run the loop again. If npm refuses the version number because
-   it was staged before, pack again into a new directory with `--prerelease bootstrap.1`.
-9. Give each of them its trusted publisher. A permission flag is required: without one `npm trust` fails.
+   You must see the list, `common` and no other package, type `yes`, then `published` (or `skipped`). Check its page on
+   npmjs.com. Then the others:
 
    ```bash
-   for p in $TODO; do
-     npm trust github "@gcp-backstage/backstage-plugin-gcp-core-$p" --file release.yml \
-       --repository gcp-backstage-plugins/backstage-gcp-core --environment npm-publish --allow-publish
-     sleep 2
-   done
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs bootstrap
    ```
 
-   On npmjs.com instead: package, Settings, Trusted publishing, GitHub Actions; organization `gcp-backstage-plugins`,
-   repository `backstage-gcp-core`, workflow `release.yml`, environment `npm-publish`, and allow `npm publish` (the
-   website only allows staged publishing by default). npm does not check these values when saving: a typo only shows at
-   the publication.
+   You must see, for each of the four packages, `published` or `skipped`. After a failure, run it again: what the
+   registry holds is not sent twice. Only if npm says that the version number cannot be published because it was staged
+   before, pack the next number and publish from that directory:
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/cli.cjs pack --out ../packed-1 --prerelease bootstrap.1
+   ```
+
+   You must see `Pack check: OK. Nothing was published.` If it stopped before that line, run this, then the block above
+   again:
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   git restore plugins &&
+   git clean -fd plugins &&
+   rm -rf ../packed-1
+   ```
+
+   Then:
+
+   ```bash
+   cd "$HOME/gcp-core-release/repo" &&
+   node scripts/release/first.cjs bootstrap --dir ../packed-1
+   ```
+
+10. Give each package that has none its trusted publisher, with the checks of step 7 for each.
+
+    ```bash
+    cd "$HOME/gcp-core-release/repo" &&
+    node scripts/release/first.cjs trust
+    ```
+
+    You must see all four names after `Trusted publisher recorded for:`. On npmjs.com instead: package, Settings,
+    Trusted publishing, GitHub Actions; organization `gcp-backstage-plugins`, repository `backstage-gcp-core`, workflow
+    `release.yml`, environment `npm-publish`, and allow `npm publish` (the website only allows staged publishing by
+    default), then `node scripts/release/first.cjs trusted` with the name of the package, then the block above, which
+    compares it with what npm lists. npm does not check these values when saving: a typo of yours only shows at the
+    publication.
 
 ### Then, either way
 
-10. Publish the real version: [A release](#a-release), **steps 2 and 3**, with the dist-tag `latest`. Step 1 is done:
-    do not run `version` again. npm may have set `latest` on the placeholder or the bootstrap version when it created
-    the package; this moves it.
-11. Verify and close the door:
+11. Publish the real version through the workflow. npm may have set `latest` on the placeholder or the bootstrap
+    version when it created the package; this moves it. CI must have passed on `master`:
 
     ```bash
-    for p in common node backend react; do
-      npm view "@gcp-backstage/backstage-plugin-gcp-core-$p" versions dist-tags
-    done
+    cd "$HOME/gcp-core-release/repo" &&
+    git switch master &&
+    git pull --ff-only &&
+    gh run list --workflow ci.yml --commit "$(git rev-parse HEAD)"
     ```
 
-    If you took the bootstrap way, retire its versions (`TODO` as in step 8, `OUT` the directory they were packed in):
+    You must see `completed` and `success` ([A release](#a-release), step 2, otherwise). Then, **once**:
 
     ```bash
-    V=$(jq -r .version "$OUT/release-manifest.json")
-    for p in $TODO; do
-      n="@gcp-backstage/backstage-plugin-gcp-core-$p"
-      npm deprecate "$n@$V" "Bootstrap publication, do not use"
-      npm dist-tag rm "$n" bootstrap
-    done
+    gh workflow run release.yml --repo gcp-backstage-plugins/backstage-gcp-core --ref master -f dry_run=false -f dist_tag=latest
     ```
 
-    On each of the four packages: Settings, Publishing access, "Require two-factor authentication and disallow tokens".
-    The package page shows the provenance of the real version.
+    Open [the workflow's runs](https://github.com/gcp-backstage-plugins/backstage-gcp-core/actions/workflows/release.yml),
+    then [A release](#a-release), step 3. The `publish` job must end with four lines `published`. Otherwise:
+    [If a publication fails](#if-a-publication-fails).
+
+12. Verify.
+
+    ```bash
+    cd "$HOME/gcp-core-release/repo" &&
+    node scripts/release/first.cjs show
+    ```
+
+    Each package must show the real version, `"latest"` naming it, and `trusted publisher: configured (npm)` (or npm's
+    own list, to read, when npm asks for 2FA to give it). Its page on npmjs.com shows the provenance. If you took the
+    bootstrap way, even for one package, retire its versions:
+
+    ```bash
+    cd "$HOME/gcp-core-release/repo" &&
+    node scripts/release/first.cjs retire
+    ```
+
+    Type `yes` after reading the list. You must see every `-bootstrap` version followed by `(deprecated)`, and no
+    `bootstrap` dist-tag.
+
+13. Close the door: on each of the four packages, Settings, Publishing access, "Require two-factor authentication and
+    disallow tokens". Then sign out:
+
+    ```bash
+    "$HOME/gcp-core-release/npm/node_modules/.bin/npm" logout
+    ```
 
 ### What npm's pages do not say
 
@@ -216,7 +383,7 @@ No tag and no GitHub release are created: the provenance statement names the com
 | `npm publish` or `yarn npm publish` in a package directory | `prepublishOnly` and `prepublish` of each package (a mistake guard: scripts can be skipped) |
 | A pull request, a branch | the `publish` job runs on `master` only; the environment only accepts `master` |
 | A fork, another workflow or repository | npm only accepts the OIDC token of this repository, `release.yml`, `npm-publish` |
-| A stolen npm token | publishing access "disallow tokens" (step 11 above) |
+| A stolen npm token | publishing access "disallow tokens" (step 13 above) |
 | The workflow run by mistake | `dry_run` is ticked by default; a real run waits for the approval |
 | Unfinished release | the publication refuses pending `changelog.d/` files and a version without changelog section |
 | An old run approved late | the publication refuses to move a dist-tag to a lower version, and sends nothing |
@@ -236,8 +403,40 @@ Packages published before the failure stay; because dependencies go first, each 
 - After a change in the code, or a new run that says a version is "already on the registry with other content":
   nothing was published by that run. Release a new patch version. A version number can never be reused, even after an
   unpublish ([npm publish](https://docs.npmjs.com/cli/v11/commands/npm-publish)).
-- `ENEEDAUTH` or "Unable to authenticate": compare the trusted publisher of that package with step 6 or 9, or recreate it if
-  it expired.
+- `ENEEDAUTH` or "Unable to authenticate": the trusted publisher of that package is wrong or has expired: below.
+
+### A trusted publisher that is wrong or expired
+
+One package at a time; `common` here, for another change the line `p=common`. See what npm holds (the first block
+needs the npm of step 1, and a login: step 4):
+
+```bash
+cd "$HOME/gcp-core-release/repo" &&
+p=common &&
+"$HOME/gcp-core-release/npm/node_modules/.bin/npm" trust list "@gcp-backstage/backstage-plugin-gcp-core-$p"
+```
+
+If it lists a publisher, revoke it: the block asks for the `id` shown above.
+
+```bash
+cd "$HOME/gcp-core-release/repo" &&
+p=common &&
+n="@gcp-backstage/backstage-plugin-gcp-core-$p" &&
+printf 'id to revoke: ' &&
+read -r id &&
+"$HOME/gcp-core-release/npm/node_modules/.bin/npm" trust revoke "$n" --id "$id"
+```
+
+Then forget what was noted and configure it again (the checks of step 7):
+
+```bash
+cd "$HOME/gcp-core-release/repo" &&
+p=common &&
+node scripts/release/first.cjs forget "$p" &&
+node scripts/release/first.cjs trust "$p"
+```
+
+Then publish as above (re-run of the failed jobs).
 
 ## What someone installing from npm gets
 
@@ -252,7 +451,8 @@ Packages published before the failure stay; because dependencies go first, each 
 Copy `scripts/release/` and `.github/workflows/release.yml`; nothing in them names this repository (the checks of
 `release.test.cjs` read the packages found under `plugins/`). Each repository needs: `plugins/*` workspaces with one
 version, the Yarn release of `yarnPath`, a `ci.yml` workflow that can be started by hand (`workflow_dispatch`), `changelog.d/`, `CHANGELOG.md`, and in each package
-`README.md`, `LICENSE`, `NOTICE`, `repository`, `homepage`, `bugs`, `publishConfig.access`, a `prepack` that builds, and
-the two `prepublish` scripts. Remove `private: true` from every package to publish: it hides the package from the tool,
+`README.md`, `LICENSE`, `NOTICE`, `repository`, `homepage`, `bugs`, `publishConfig.access`, a `prepack` that builds, the
+two `prepublish` scripts, and a `files` list (`dist`, `NOTICE`, and what else it ships): the `-common` packages too,
+without it their sources are packed and refused. Remove `private: true` from every package to publish: it hides the package from the tool,
 silently. Dependencies on another repository of the suite must be npm ranges, not git pins: the pack check refuses
 those. Then the same settings and first publication, with its own names.

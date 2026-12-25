@@ -1,7 +1,7 @@
 'use strict';
 // Run: node --test scripts/release/release.test.cjs (needs npm and tar; no network outside 127.0.0.1).
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
@@ -10,6 +10,7 @@ const { nextVersion, applyVersion } = require('./version.cjs');
 const { checkTarball, checkRelease, packAll } = require('./pack.cjs');
 const { refusals, publishAll, release, atLeast } = require('./publish.cjs');
 const { preflight } = require('./preflight.cjs');
+const first = require('./first.cjs');
 const t = require('./testing.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -140,12 +141,25 @@ describe('pack check', () => {
     ['credentials data', 'migrations/credentials.json'],
     ['a service account file', 'migrations/service-account.yaml'],
     ['a secrets file', 'migrations/secrets.yml'],
+    ['a test directory in capitals', 'migrations/__Tests__/1.js'],
+    ['a test file in capitals', 'migrations/a.Test.js'],
+    ['a fixtures directory', 'migrations/fixtures/users.sql'],
+    ['a fixture directory in capitals', 'migrations/Fixtures/1.js'],
+    ['a snapshots directory', 'migrations/__snapshots__/a.js'],
+    ['a token file', 'migrations/token.json'],
+    ['a tokens file', 'migrations/api-tokens.yaml'],
     ['a private key under a harmless name', 'migrations/a.sql', '-----BEGIN RSA PRIVATE KEY-----\n'],
     ['a key inside JSON', 'migrations/conf.json', '{"private_key": "x"}'],
   ]) {
     it(`rejects in a declared directory ${title}`, () =>
       assert.ok(declaring(['dist', 'migrations'], { [file]: content }).includes(file), file));
   }
+
+  it('keeps a migration that only talks about tokens or fixtures', () => {
+    for (const file of ['migrations/002_add_tokens.js', 'migrations/003_drop_fixtures.sql']) {
+      assert.equal(declaring(['dist', 'migrations'], { [file]: 'x' }), '', file);
+    }
+  });
 
   it('applies the same rules to a single declared file', () => {
     assert.match(declaring(['.env'], { '.env': 'x' }), /\.env/);
@@ -378,6 +392,391 @@ describe('preflight', () => {
   it('fails when every branch may deploy', async () =>
     assert.match((await run({ ...gate, deployment_branch_policy: null })).join(), /every branch/));
   it('fails without a successful CI run', async () => assert.match((await run(gate, 0)).join(), /no successful run/));
+});
+
+describe('first publication', () => {
+  const BOOT = '1.0.0-bootstrap.0';
+  const PUBLISHER = { type: 'github', file: 'release.yml', repository: 'example/suite', environment: 'npm-publish', permissions: ['createPackage'] };
+  const setup = async ({ version = BOOT, reject, fail = () => false, staged = [] } = {}) => {
+    const server = await t.registry({ reject });
+    const root = t.repository();
+    const state = t.temp();
+    const { dir } = t.packed({ version });
+    const calls = [];
+    const said = [];
+    const asked = [];
+    const answers = [];
+    const trusts = new Map();
+    // Stands for the npm commands that only the real registry knows: stage, trust, deprecate, dist-tag.
+    const npm = async args => {
+      calls.push(args.filter(a => a !== '--registry' && a !== server.url).join(' '));
+      if (fail(args)) return 1;
+      if (args[0] === 'publish') return runReal(args);
+      if (args[0] === 'stage' && args[1] === 'publish') {
+        const name = args[2].includes('demo-a') ? '@demo/a' : '@demo/b';
+        server.store.set(name, { name, versions: { '0.0.0-stage': {} }, 'dist-tags': { latest: '0.0.0-stage' } });
+        staged.push({ id: `id-${name.at(-1)}`, packageName: name, version });
+      }
+      if (args[0] === 'stage' && args[1] === 'reject') staged.splice(staged.findIndex(i => i.id === args[2]), 1);
+      if (args[0] === 'deprecate') {
+        const [, name, v] = /^(.*)@([^@]+)$/.exec(args[1]);
+        server.store.get(name).versions[v].deprecated = args[2];
+      }
+      if (args[0] === 'dist-tag') delete server.store.get(args[2])['dist-tags'][args[3]];
+      if (args[0] === 'trust' && args[1] === 'github') trusts.set(args[2], [{ ...PUBLISHER }]);
+      return 0;
+    };
+    const runReal = args =>
+      new Promise(resolve => spawn('npm', args, { env: server.env, stdio: 'ignore' }).on('close', resolve));
+    // What the npm commands that only read answer.
+    const capture = async args => {
+      if (args[0] === 'whoami') return 'operator\n';
+      if (args[0] === 'trust') return (trusts.get(args[2]) ?? []).map(c => JSON.stringify(c, null, 2)).join('\n');
+      return JSON.stringify(staged.filter(i => i.packageName === args[2]));
+    };
+    const ask = async question => {
+      asked.push(question);
+      return answers.shift() ?? 'yes';
+    };
+    const context = { root, state, dir, registry: server.url, npm, capture, ask, log: line => said.push(line), delay: 0 };
+    return { server, context, calls, said, staged, asked, answers, trusts, output: () => said.join('\n') };
+  };
+  const run = async (options, body) => {
+    const s = await setup(options);
+    try {
+      await body(s);
+    } finally {
+      s.server.close();
+    }
+  };
+
+  it('takes a package by its directory or the end of its name, and refuses another word', () => {
+    const root = t.repository();
+    assert.equal(first.find(root, 'a').name, '@demo/a');
+    assert.throws(() => first.find(root, 'c'), /no package "c"/);
+  });
+
+  it('bootstrap publishes what is left, and a second run after a failure sends only that', () => {
+    let failing = true;
+    return run({ reject: name => failing && name === '@demo/b' }, async ({ server, context, output }) => {
+      await assert.rejects(first.bootstrap(context), /run the same command again/);
+      failing = false;
+      const before = server.puts.length;
+      await first.bootstrap(context);
+      assert.deepEqual(server.puts.slice(before), ['@demo/b']);
+      assert.equal(server.store.get('@demo/b')['dist-tags'].bootstrap, BOOT);
+      assert.match(output(), /@demo\/a: skipped, already holds 1\.0\.0-bootstrap\.0/);
+    });
+  });
+
+  it('bootstrap leaves out a package that has a trusted publisher, and takes a new bootstrap number', () =>
+    run({}, async ({ server, context, trusts }) => {
+      server.store.set('@demo/a', { name: '@demo/a', versions: { '0.0.0-stage': {} }, 'dist-tags': {} });
+      trusts.set('@demo/a', [PUBLISHER]);
+      await first.bootstrap(context);
+      assert.deepEqual(server.puts, ['@demo/b']);
+      const next = { ...context, dir: t.packed({ version: '1.0.0-bootstrap.1' }).dir };
+      await first.bootstrap(next);
+      assert.deepEqual(server.puts, ['@demo/b']);
+    }));
+
+  it('bootstrap never publishes a release version by hand', () =>
+    run({ version: '1.0.0' }, async ({ server, context }) => {
+      await assert.rejects(first.bootstrap(context), /not a bootstrap version/);
+      assert.deepEqual(server.puts, []);
+    }));
+
+  it('trust records each success, stops at a failure and resumes there', () => {
+    let failing = true;
+    return run({ fail: args => failing && args[0] === 'trust' && args[2] === '@demo/b' }, async ({ context, calls }) => {
+      await first.bootstrap(context);
+      calls.length = 0;
+      await assert.rejects(first.trust(context, []), /npm trust list @demo\/b[\s\S]*same command again/);
+      failing = false;
+      calls.length = 0;
+      await first.trust(context, []);
+      assert.deepEqual(calls, [
+        'trust github @demo/b --file release.yml --repository example/suite --environment npm-publish --allow-publish',
+      ]);
+    });
+  });
+
+  it('trust refuses a package that is not on the registry', () =>
+    run({}, async ({ context, calls }) => {
+      await assert.rejects(first.trust(context, ['a']), /not on the registry/);
+      assert.deepEqual(calls, []);
+    }));
+
+  it('stage creates the placeholder once, shows it, and reject keeps the package', () =>
+    run({}, async ({ context, calls, output }) => {
+      await first.stage(context, 'a');
+      await first.stage(context, 'a');
+      assert.equal(calls.filter(c => c.startsWith('stage publish')).length, 1);
+      assert.match(output(), /0\.0\.0-stage[\s\S]*id-a/);
+      await first.reject(context, 'a');
+      assert.ok(calls.includes('stage reject id-a'));
+      await first.stage(context, 'a');
+      assert.equal(calls.filter(c => c.startsWith('stage publish')).length, 1);
+    }));
+
+  it('stage and reject say STOP when the registry shows something else', () =>
+    run({}, async ({ server, context }) => {
+      await first.stage(context, 'a');
+      server.store.get('@demo/a').versions['1.0.0'] = {};
+      await assert.rejects(first.stage(context, 'a'), /STOP/);
+      server.store.delete('@demo/a');
+      await assert.rejects(first.reject(context, 'a'), /STOP/);
+    }));
+
+  it('retire waits for the real version of every package, then deprecates every bootstrap version once', () => {
+    let failing = false;
+    return run({ fail: args => failing && args[0] === 'deprecate' && args[1].startsWith('@demo/b@') }, async ({ server, context, calls }) => {
+      await first.bootstrap(context);
+      calls.length = 0;
+      await assert.rejects(first.retire(context), /real version first/);
+      assert.deepEqual(calls, []);
+      for (const name of ['@demo/a', '@demo/b']) {
+        const document = server.store.get(name);
+        document.versions['1.0.0'] = {};
+        document.versions['1.0.0-bootstrap.1'] = {};
+        document['dist-tags'].latest = '1.0.0';
+      }
+      failing = true;
+      await assert.rejects(first.retire(context), /run the same command again/);
+      failing = false;
+      calls.length = 0;
+      await first.retire(context);
+      assert.deepEqual(
+        calls.map(c => c.split(' Bootstrap')[0]),
+        ['deprecate @demo/b@1.0.0-bootstrap.0', 'deprecate @demo/b@1.0.0-bootstrap.1', 'dist-tag rm @demo/b bootstrap'],
+      );
+      calls.length = 0;
+      await first.retire(context);
+      assert.deepEqual(calls, []);
+    });
+  });
+  it('refuses every word a command does not know', () => {
+    const valid = { stage: ['a'], reject: ['a'], trust: ['a', 'b'], trusted: ['a'], forget: ['a'], bootstrap: ['a'], retire: [], show: [] };
+    assert.deepEqual(Object.keys(valid).sort(), [...first.COMMANDS].sort());
+    for (const command of first.COMMANDS) {
+      const words = valid[command];
+      assert.deepEqual(first.parse([command, ...words]).words, words, command);
+      assert.equal(first.parse([command, ...words, '--state', '/s', '--registry', 'r']).options.state, '/s');
+      const refused = [['--yes'], ['-y'], ['--dry-run'], ['--state', 'a', '--state', 'b']];
+      if (!['stage', 'bootstrap'].includes(command)) refused.push(['--dir', 'd']);
+      // One package only, or none: a further word is refused.
+      if (!['trust', 'bootstrap'].includes(command)) refused.push(['b']);
+      else refused.push([words[0]]);
+      for (const extra of refused) {
+        assert.throws(() => first.parse([command, ...words, ...extra]), /usage/, `${command} ${extra.join(' ')}`);
+      }
+      if (words.length === 1 && command !== 'trust' && command !== 'bootstrap') assert.throws(() => first.parse([command]), /usage/);
+    }
+    assert.throws(() => first.parse([]), /usage/);
+    assert.throws(() => first.parse(['publish']), /usage/);
+  });
+
+  it('knows no unknown package, and acts on none of the others', () =>
+    run({}, async ({ server, context, calls }) => {
+      for (const command of ['bootstrap', 'trust']) {
+        await assert.rejects(first[command](context, ['a', 'c']), /no package "c"/);
+      }
+      assert.deepEqual([calls, server.puts], [[], []]);
+    }));
+
+  it('bootstrap publishes only the package named', () =>
+    run({}, async ({ server, context }) => {
+      await first.bootstrap(context, ['a']);
+      assert.deepEqual(server.puts, ['@demo/a']);
+    }));
+
+  // Everything that cannot be undone: the command, what it must show, and what has to be there first.
+  const published = async (context, server) => {
+    await first.bootstrap(context);
+    for (const name of ['@demo/a', '@demo/b']) {
+      const document = server.store.get(name);
+      document.versions['1.0.0'] = {};
+      document['dist-tags'].latest = '1.0.0';
+    }
+  };
+  for (const [title, prepare, act, shown] of [
+    ['stage', async () => {}, context => first.stage(context, 'a'), [/@demo\/a@1\.0\.0-bootstrap\.0/, /dist-tag: bootstrap/]],
+    ['bootstrap', async () => {}, context => first.bootstrap(context), [/@demo\/a@1\.0\.0-bootstrap\.0[\s\S]*@demo\/b@/, /dist-tag: bootstrap/]],
+    ['trust', published, context => first.trust(context, []), [/@demo\/a[\s\S]*@demo\/b/, /release\.yml[\s\S]*npm-publish/]],
+    ['retire', published, context => first.retire(context), [/deprecate @demo\/a@1\.0\.0-bootstrap\.0/, /remove the dist-tag bootstrap of @demo\/a/]],
+  ]) {
+    it(`${title} shows what it is about to do and does nothing without a yes`, () =>
+      run({}, async ({ server, context, calls, asked, answers, output, said }) => {
+        await prepare(context, server);
+        for (const answer of ['', 'y', 'no', 'YES please']) {
+          const puts = server.puts.length;
+          calls.length = 0;
+          said.length = 0;
+          asked.length = 0;
+          answers.push(answer);
+          await assert.rejects(act(context), /not confirmed, nothing was done/, answer);
+          assert.deepEqual([calls, server.puts.length, asked.length], [[], puts, 1]);
+          for (const line of [...shown, /npm account: operator/, /registry: http:\/\/127/]) assert.match(output(), line);
+        }
+        await act(context);
+        assert.ok(calls.length > 0);
+      }));
+
+    it(`${title} stops when npm is not signed in`, () =>
+      run({}, async ({ server, context, calls, asked }) => {
+        await prepare(context, server);
+        const puts = server.puts.length;
+        calls.length = 0;
+        asked.length = 0;
+        const capture = async args => {
+          if (args[0] === 'whoami') throw new Error('E401');
+          return context.capture(args);
+        };
+        await assert.rejects(act({ ...context, capture }), /npm login/);
+        assert.deepEqual([calls, server.puts.length, asked.length], [[], puts, 0]);
+      }));
+  }
+
+  it('gives no yes without a terminal', () => {
+    const run = spawnSync(
+      process.execPath,
+      ['-e', "require('./first.cjs').askTerminal('?').then(() => process.exit(0), e => { console.error(e.message); process.exit(3); })"],
+      { cwd: __dirname, input: 'yes\n', encoding: 'utf8' },
+    );
+    assert.equal(run.status, 3);
+    assert.match(run.stderr, /no terminal/);
+  });
+
+  it('trust configures again a recorded publisher that npm no longer lists', () =>
+    run({}, async ({ server, context, calls, trusts, output }) => {
+      await published(context, server);
+      await first.trust(context, []);
+      trusts.delete('@demo/a');
+      calls.length = 0;
+      await first.trust(context, []);
+      assert.deepEqual(calls.map(c => c.split(' --')[0]), ['trust github @demo/a']);
+      assert.match(output(), /@demo\/a: recorded, but npm lists no trusted publisher/);
+    }));
+
+  it('a publisher that differs stops with the command that revokes it, and is forgotten', () =>
+    run({}, async ({ server, context, calls, trusts }) => {
+      await published(context, server);
+      for (const wrong of [{ environment: 'other' }, { repository: 'x/y' }, { file: 'ci.yml' }, { permissions: ['createStagedPackage'] }]) {
+        first.trusted(context, 'a');
+        trusts.set('@demo/a', [{ ...PUBLISHER, ...wrong, id: 'ID-7' }]);
+        calls.length = 0;
+        await assert.rejects(first.trust(context, ['a']), /trust revoke @demo\/a --id ID-7/);
+        assert.deepEqual(calls, []);
+        assert.ok(!fs.readFileSync(path.join(context.state, 'trusted.txt'), 'utf8').includes('@demo/a'));
+      }
+    }));
+
+  it('when npm cannot list without 2FA, shows the list and asks', () =>
+    run({}, async ({ server, context, calls, asked, answers }) => {
+      await published(context, server);
+      const capture = async args => {
+        if (args[0] === 'trust') throw new Error('EOTP');
+        return context.capture(args);
+      };
+      calls.length = 0;
+      asked.length = 0;
+      answers.push('yes');
+      await first.trust({ ...context, capture }, ['a']);
+      assert.deepEqual(calls, ['trust list @demo/a']);
+      assert.match(asked[0], /release\.yml/);
+      answers.push('no');
+      calls.length = 0;
+      await first.trust({ ...context, capture }, ['a']);
+      assert.deepEqual(calls.map(c => c.split(' --')[0]), ['trust list @demo/a', 'trust github @demo/a']);
+    }));
+
+  it('bootstrap does not decide on a record that npm contradicts', () =>
+    run({}, async ({ server, context }) => {
+      server.store.set('@demo/a', { name: '@demo/a', versions: { '0.0.0-stage': {} }, 'dist-tags': {} });
+      first.trusted(context, 'a');
+      await assert.rejects(first.bootstrap(context), /trust a[\s\S]*forget a/);
+      assert.deepEqual(server.puts, []);
+      first.forget(context, 'a');
+      await first.bootstrap(context);
+      assert.deepEqual(server.puts, ['@demo/a', '@demo/b']);
+    }));
+
+  it('says what to do when npm cannot list the staged versions', () =>
+    run({}, async ({ context, calls }) => {
+      const capture = async args => {
+        if (args[0] === 'stage') throw new Error('E404');
+        return context.capture(args);
+      };
+      await assert.rejects(first.reject({ ...context, capture }, 'a'), /first\.cjs show[\s\S]*five minutes/);
+      // Not on the registry: nothing can be staged yet, so the list is not needed.
+      await first.stage({ ...context, capture }, 'a').catch(error => assert.match(error.message, /five minutes/));
+      assert.ok(calls.some(c => c.startsWith('stage publish')));
+    }));
+
+  it('retire does not say done while the registry does not show it', () =>
+    run({}, async ({ server, context }) => {
+      await published(context, server);
+      await assert.rejects(first.retire({ ...context, npm: async () => 0 }), /five minutes[\s\S]*same command again/);
+    }));
+
+  it('reads the registry past its cache', () =>
+    run({}, async ({ server, context }) => {
+      await first.show(context);
+      server.store.set('@demo/a', { name: '@demo/a', versions: { '1.0.0': {} }, 'dist-tags': { latest: '1.0.0' } });
+      const said = [];
+      await first.show({ ...context, log: line => said.push(line) });
+      assert.match(said.join('\n'), /@demo\/a: versions: 1\.0\.0/);
+    }));
+
+  it('refuses an npm too old for stage and trust', async () => {
+    await assert.rejects(first.checkNpm({ state: '/s', capture: async () => '11.12.1\n' }), /older than 11\.15\.0[\s\S]*--prefix/);
+    await first.checkNpm({ state: '/s', capture: async () => '11.19.1\n' });
+  });
+
+  it('uses the npm installed beside the clone, when there is one', () => {
+    const state = t.temp();
+    assert.equal(first.npmBin(state), 'npm');
+    const local = path.join(state, 'npm/node_modules/.bin/npm');
+    t.write(local, '#!/bin/sh\n');
+    assert.equal(first.npmBin(state), local);
+  });
+});
+
+describe('the commands of the runbook', () => {
+  const file = path.join(ROOT, 'docs/RELEASING.md');
+  const blocks = fs.existsSync(file)
+    ? [...fs.readFileSync(file, 'utf8').matchAll(/^( *)```bash\n([\s\S]*?)^\1```$/gm)].map(([, indent, body]) =>
+        body.replace(new RegExp(`^${indent}`, 'gm'), ''),
+      )
+    : [];
+  const zsh = spawnSync('zsh', ['--version']).status === 0;
+
+  it('run as they are in bash and in zsh', () => {
+    for (const block of blocks) {
+      // An interactive zsh takes `#` as a word, and `<name>` is a redirection in both shells.
+      assert.doesNotMatch(block, /(^|\s)#/m, block);
+      assert.doesNotMatch(block, /<[a-z][a-z -]*>/i, block);
+      // zsh does not split an unquoted variable into words.
+      assert.doesNotMatch(block, /\bfor \w+ in [^;\n]*\$[A-Za-z{]/, block);
+      for (const shell of zsh ? ['bash', 'zsh'] : ['bash']) {
+        const run = spawnSync(shell, ['-n'], { input: block, encoding: 'utf8' });
+        assert.equal(run.status, 0, `${shell}: ${run.stderr}\n${block}`);
+      }
+    }
+  });
+
+  it('installs nothing globally, and can revoke a trusted publisher and configure it again', () => {
+    const text = blocks.join('\n');
+    if (!text) return;
+    assert.doesNotMatch(text, /npm install -g/);
+    for (const needed of [/npm" trust list/, /npm" trust revoke "\$n" --id/, /first\.cjs forget/]) assert.match(text, needed);
+  });
+
+  it('only name commands of the first publication tool that exist', () => {
+    for (const block of blocks) {
+      for (const [, command] of block.matchAll(/first\.cjs (\S+)/g)) assert.ok(first.COMMANDS.includes(command), command);
+    }
+  });
 });
 
 describe('this repository', () => {

@@ -163,6 +163,9 @@ for group reads.
     that declaration gcp-core compares the versions before calling it (presence only for a file it gives no `version`
     for), **never asks it for auto-merge** and warns on the result, because a merge between that comparison and the
     provider's own write is not seen.
+    **Rules on commit messages.** With the built-in providers every commit message ends with a
+    `Gcp-Core-Request: <id>` line: a GitLab push rule or a GitHub ruleset that restricts commit messages must allow that
+    last line, otherwise every change request is refused (nothing unsafe happens).
     **When a write or the opening of the change request fails** (refused, or its answer lost), the built-in providers
     delete the branch only with proof: its head is the commit of this very call (each commit message ends with a
     `Gcp-Core-Request: <random id>` line) and no change request is open on it. Then the same request can be made again.
@@ -279,7 +282,9 @@ for group reads.
     (`UNAUTHENTICATED`), and the `catalog` directory does not know that person.
   - **Directory `catalog` is a degraded mode**, not a source of truth about people. A user it finds is always
     `active`, so it never reports a leaver. A user it does not find (removed from the catalog, no e-mail, an
-    ambiguous e-mail) is `unknown`, never `inactive`; a plugin may still read "not found" as a departure. Attributes
+    ambiguous e-mail, an e-mail outside the suite's e-mail format described above) is `unknown`, never `inactive`; a
+    plugin may still read "not found" as a departure. In this mode a suite plugin only flags such a person and an
+    administrator decides: automatic revocation needs `http`, `ldap` or `google-workspace`. Attributes
     come from the entity's `metadata.labels`, so they are limited to what a label can hold
     ([descriptor format](https://backstage.io/docs/features/software-catalog/descriptor-format#labels-optional)). If
     eligibility or leaver detection matters, use `http`, `ldap` or `google-workspace`.

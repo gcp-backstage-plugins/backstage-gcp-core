@@ -79,11 +79,13 @@ async function registry({ reject = () => false } = {}) {
   const store = new Map();
   const tarballs = new Map();
   const puts = [];
+  // As registry.npmjs.org does for 300 seconds: an answer is served again from the cache unless `?write=true` is asked.
+  const cached = new Map();
   const server = http.createServer((request, response) => {
     const chunks = [];
     request.on('data', chunk => chunks.push(chunk));
     request.on('end', () => {
-      const { pathname } = new URL(request.url, 'http://localhost');
+      const { pathname, searchParams } = new URL(request.url, 'http://localhost');
       const send = (status, body) => {
         response.writeHead(status, { 'content-type': 'application/json' });
         response.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
@@ -91,7 +93,10 @@ async function registry({ reject = () => false } = {}) {
       if (tarballs.has(pathname)) return send(200, tarballs.get(pathname));
       const name = decodeURIComponent(pathname.slice(1));
       if (request.method === 'GET') {
-        return store.has(name) ? send(200, store.get(name)) : send(404, { error: 'Not found' });
+        const answer = store.has(name) ? [200, JSON.stringify(store.get(name))] : [404, '{"error":"Not found"}'];
+        if (searchParams.get('write') !== 'true' && !cached.has(name)) cached.set(name, answer);
+        const [status, body] = searchParams.get('write') === 'true' ? answer : cached.get(name);
+        return send(status, Buffer.from(body));
       }
       if (request.method !== 'PUT') return send(404, { error: 'Not found' });
       puts.push(name);

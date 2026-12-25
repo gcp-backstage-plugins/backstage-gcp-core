@@ -80,6 +80,7 @@ url-host  plugins/*/LICENSE  www.apache.org  # the Apache License 2.0 text shipp
 url-host  .github/workflows/release.yml  docs.npmjs.com  # npm official documentation cited as the source
 url-host  docs/RELEASING.md  docs.npmjs.com  # npm official documentation cited as the source
 url-host  docs/RELEASING.md  semver.org  # the semantic versioning specification
+url-host  docs/RELEASING.md  registry.npmjs.org  # the public npm registry, what the operator must see configured
 url-host  docs/adr/0006-releases.md  docs.npmjs.com  # npm official documentation cited as the source
 url-host  scripts/release/publish.cjs  docs.npmjs.com  # npm official documentation cited as the source
 url-host  scripts/release/publish.cjs  registry.npmjs.org  # the public npm registry, the only publication target
