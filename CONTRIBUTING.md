@@ -32,14 +32,15 @@ file is the way in for everyone. The project is **pre-alpha**: the code is built
 
    | Job | Checks |
    |---|---|
-   | `Repository checks` | markdownlint, actionlint, JSON validity of `.github/*.json`, README standard, diagrams up to date, genericity guard and its tests |
+   | `Repository checks` | markdownlint, actionlint, JSON validity of `.github/*.json`, README standard, diagrams up to date, relative links, genericity guard and its tests |
    | `Node (install, tsc, lint, test, build)` | Node version (`engines`), `yarn install --immutable` (fails if `yarn.lock` is stale, with the cache of `actions/setup-node`), `yarn tsc`, `yarn lint` (with the ADR 0001 import boundaries), `yarn test --coverage` against a PostgreSQL 16 service container (locally `scripts/with-test-postgres.sh` starts a throwaway cluster; without PostgreSQL 16 the step is INCOMPLETE), `yarn build`, `yarn check:generated`, the release tooling tests and the pack check of the four packages |
 
    `yarn check:generated` runs every root script named `check:generated:<name>`; registered: `check:generated:diagrams`
    (each `.svg` of `docs/diagrams/` is the stamped export of its `.excalidraw` scene; how to regenerate them:
    [docs/diagrams/README.md](docs/diagrams/README.md)).
-   `harness.yml` adds the `docs` job (zizmor, relative links, operator decisions, job timeouts) and the `security` job
-   (SAST, dependency scan, secrets). Every workflow pins its actions by full SHA, declares
+   `harness.yml` holds a `docs` job (zizmor, relative links, operator decisions, job timeouts) and a `security` job
+   (SAST, dependency scan, secrets), both commented out today: CI checks the links, `local-check.sh` also the decisions
+   and the timeouts. Every workflow pins its actions by full SHA, declares
    `permissions` and a `timeout-minutes` per job (`contents: read` only for these two jobs).
 5. **A draft PR**, `Closes #n` per issue, what was verified, what was not. "Ready for review"
    when everything is done and reviewed: the CI does not run on a draft.
