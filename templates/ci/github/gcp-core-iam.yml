@@ -1,8 +1,20 @@
 # Terraform plan/apply of the gcp-core read-only IAM (templates/terraform/), keyless.
 # google-github-actions/auth with Workload Identity Federation:
 # https://github.com/google-github-actions/auth#preferred-direct-workload-identity-federation
-# The WIF provider's attribute condition must bind this repository and the protected branch
-# (assertion.repository == "<owner>/<repo>" && assertion.ref == "refs/heads/<default-branch>").
+# The WIF provider's attribute condition must bind this repository and the protected branch, the repository by the
+# numeric ids Google recommends (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines).
+# Every claim of the condition needs an attribute mapping: add these first, or in the same command, keeping the
+# mappings already there:
+#   attribute.repository_id=assertion.repository_id
+#   attribute.repository_owner_id=assertion.repository_owner_id
+#   attribute.ref=assertion.ref
+# Condition (the ids: gh api repos/<owner>/<repo> --jq '.id, .owner.id'):
+#   assertion.repository_id == "<repository-id>" && assertion.repository_owner_id == "<owner-id>"
+#     && assertion.ref == "refs/heads/<default-branch>"
+# Already on assertion.repository? Replace that comparison with the two on ids. For a binding on attribute.repository,
+# add one on attribute.repository_id, then remove the old one.
+# The plan on pull requests is refused by this condition: a separate read-only identity for it is issue #140 of
+# gcp-core.
 # Pin each action by the full SHA of the release you reviewed (replace <sha>).
 name: gcp-core IAM
 on:

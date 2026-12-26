@@ -65,7 +65,8 @@ In the recommended commit:
 
 Changes and upgrade notes: [CHANGELOG.md](CHANGELOG.md) (its 0.3.0 section is not on npm yet), and the pending entries
 of [changelog.d/](changelog.d/README.md). Newer than the recommended commit, so not in it: what that section says of
-#130 and #133 (`previewChangeRequest` and the typed reasons of a refusal).
+#130 and #133 (`previewChangeRequest` and the typed reasons of a refusal), and its last entries, on the CI templates and
+the `tfvars` and JSON mutations.
 
 ## What it changes, concretely
 
