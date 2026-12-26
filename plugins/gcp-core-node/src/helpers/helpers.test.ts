@@ -179,7 +179,7 @@ describe('shadowWrite failure audit is sanitised', () => {
     const audit = createInMemoryAuditLog();
     const logs: unknown[] = [];
     const logger = { info: () => {}, warn: (...a: unknown[]) => logs.push(a), error: () => {}, debug: () => {}, child: () => logger } as any;
-    const leak = 'POST https://bot:hunter2@git.example.com/x?private_token=abc failed: Bearer ' + ['ya29', 'secret'].join('.'); // made up
+    const leak = `POST https://bot:hunter2@git.example.com/x?private_token=abc failed: Bearer ${['ya29', 'secret'].join('.')}`; // made up
     for (const err of [new Error(leak), new GcpCoreError('UPSTREAM_ERROR', leak)]) {
       await expect(
         shadowWrite({ shadowMode: false, logger, action: 'a', target: 't', actor: 'u@example.com', audit, write: async () => Promise.reject(err) }),
