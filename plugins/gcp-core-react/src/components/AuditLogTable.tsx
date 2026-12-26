@@ -3,6 +3,7 @@ import { Cell, Column, Row, TableBody, TableHeader, TableRoot, Text } from '@bac
 import type { AuditEntry } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { BreakableText } from './BreakableText';
 import { EmptyState } from './EmptyState';
+import { uniqueKeys } from './keys';
 
 const readable = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' });
 
@@ -34,9 +35,16 @@ const COLUMNS: { name: string; value: (e: AuditEntry) => ReactNode }[] = [
   { name: 'Mode', value: e => (e.dryRun ? 'shadow' : 'applied') },
 ];
 
+/** The id of the entry; without one, what the row shows. */
+const entryKey = (e: AuditEntry) =>
+  e.id === undefined || e.id === null
+    ? `entry-${JSON.stringify([e.occurredAt, e.actor, e.action, e.target, e.reason, e.ticketRef, e.dryRun])}`
+    : `id-${e.id}`;
+
 /** Read-only view of audit rows (SUITE §5 "Audit"); paging is the caller's (server-side). */
 export function AuditLogTable(props: { entries: AuditEntry[]; emptyTitle?: string }) {
   if (props.entries.length === 0) return <EmptyState title={props.emptyTitle ?? 'No audit entries'} />;
+  const keys = uniqueKeys(props.entries, entryKey);
   return (
     <div style={{ overflowX: 'auto' }}>
       <TableRoot aria-label="Audit log" style={{ minWidth: 960 }}>
@@ -49,7 +57,8 @@ export function AuditLogTable(props: { entries: AuditEntry[]; emptyTitle?: strin
         </TableHeader>
         <TableBody>
           {props.entries.map((e, i) => (
-            <Row key={e.id ?? i} id={`row-${i}`}>
+            // The React key and the id of the row are one: a row that React keeps keeps its id.
+            <Row key={keys[i]} id={keys[i]}>
               {COLUMNS.map(c => (
                 <Cell key={c.name}>
                   <Text as="div" variant="body-small" style={{ overflowWrap: 'anywhere' }}>
