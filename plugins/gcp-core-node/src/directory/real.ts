@@ -185,13 +185,13 @@ export function createHttpDirectoryProvider(options: HttpDirectoryOptions): Dire
   const str = (v: unknown) => (v === undefined || v === null || typeof v === 'object' ? undefined : String(v));
 
   return directoryFromLookup('http', async email => {
-    const record = await get(options.url.replace('{email}', encodeURIComponent(email)), 'people.get');
+    const record = await get(options.url.replace('{email}', () => encodeURIComponent(email)), 'people.get');
     if (record === undefined) return undefined;
     let managerEmail = f.managerEmail ? str(jsonPath(record, f.managerEmail)) : undefined;
     if (options.managerLookup) {
       const id = str(jsonPath(record, options.managerLookup.idField));
       if (id) {
-        const manager = await get(options.managerLookup.url.replace('{id}', encodeURIComponent(id)), 'people.manager');
+        const manager = await get(options.managerLookup.url.replace('{id}', () => encodeURIComponent(id)), 'people.manager');
         managerEmail = manager === undefined ? undefined : str(jsonPath(manager, options.managerLookup.emailField));
       }
     }

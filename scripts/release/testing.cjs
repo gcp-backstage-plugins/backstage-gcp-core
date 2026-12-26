@@ -111,7 +111,7 @@ async function registry({ reject = () => false } = {}) {
         entry.dist.tarball = `${url}${route.slice(1)}`;
         document.versions[version] = entry;
       }
-      Object.assign(document['dist-tags'], body['dist-tags']);
+      document['dist-tags'] = { ...document['dist-tags'], ...body['dist-tags'] };
       store.set(name, document);
       return send(201, { ok: true });
     });

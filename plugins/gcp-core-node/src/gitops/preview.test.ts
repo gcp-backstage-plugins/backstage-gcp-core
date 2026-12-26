@@ -490,9 +490,9 @@ describe('the simulated provider previews as it opens', () => {
 describe('the reads of a preview cannot write: by construction', () => {
   // These modules receive a `ReadOnlyGet`, which takes no method and no body. Importing the HTTP client, the providers
   // or anything that sends would be the only way round it: this test refuses a new import until it is looked at.
-  const ALLOWED = ['node:crypto', '@gcp-backstage/backstage-plugin-gcp-core-common', './plan', './refusals', './mutations', './versions', './types', '../helpers/trustedFields'];
+  const ALLOWED = ['node:crypto', '@gcp-backstage/backstage-plugin-gcp-core-common', './plan', './refusals', './mutations', './versions', './types', './tfvars', '../helpers/trustedFields'];
 
-  it.each(['gitlabReads.ts', 'githubReads.ts', 'plan.ts', 'refusals.ts', 'versions.ts', 'mutations.ts'])('%s', file => {
+  it.each(['gitlabReads.ts', 'githubReads.ts', 'plan.ts', 'refusals.ts', 'versions.ts', 'mutations.ts', 'tfvars.ts'])('%s', file => {
     // test: file names written in the test
     // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const source = readFileSync(join(__dirname, file), 'utf8');
