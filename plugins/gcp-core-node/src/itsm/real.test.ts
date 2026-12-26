@@ -290,6 +290,8 @@ describe('webhook hook', () => {
     const hook = createWebhookItsmHook({ url: 'https://hooks.example.com/x', secret: 's3cret', fetch, now: () => 1700000000000 });
     expect(await hook.recordEvent(input)).toEqual({ status: 'recorded' });
     const sent = seen[0];
+    // test: the made-up key given to the hook above
+    // nosemgrep: javascript.lang.security.audit.hardcoded-hmac-key.hardcoded-hmac-key
     const expected = createHmac('sha256', 's3cret').update(`1700000000.${sent.body}`).digest('hex');
     expect(sent.headers['x-gcp-core-timestamp']).toBe('1700000000');
     expect(sent.headers['x-gcp-core-signature']).toBe(`sha256=${expected}`);

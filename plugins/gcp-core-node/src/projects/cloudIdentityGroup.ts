@@ -38,6 +38,8 @@ function compilePattern(pattern: string): RegExp {
     throw new GcpCoreError('CONFIG_INVALID', `gcpCore.accessResolver.groupPattern: "${pattern}" must contain {project} once`);
   }
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // operator-configured pattern, escaped around a constant group
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   return new RegExp(`^${esc(parts[0])}${PROJECT_ID}${esc(parts[1])}$`);
 }
 

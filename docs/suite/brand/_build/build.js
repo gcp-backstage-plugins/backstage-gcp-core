@@ -67,6 +67,8 @@ const ORDER = ['gcp-core', 'gca-license-manager', 'looker-core-admin', 'gcp-spen
 // ---------------------------------------------------------------- fonts
 function fontFace() {
   const f = (family, file, weight) => {
+    // build script: font file names written in this file
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const p = path.join(FONTS, file);
     const b64 = fs.readFileSync(p).toString('base64');
     return `@font-face{font-family:"${family}";font-style:normal;font-weight:${weight};font-display:block;src:url(data:font/woff2;base64,${b64}) format("woff2")}`;
@@ -408,6 +410,8 @@ async function render(jobs) {
   const browser = await chromium.launch();
   for (const [html, h] of jobs) {
     const page = await browser.newPage({ viewport: { width: 1280, height: h }, deviceScaleFactor: 1 });
+    // a file this script has just written, under its own folder: no outside input
+    // nosemgrep: javascript.playwright.security.audit.playwright-goto-injection.playwright-goto-injection
     await page.goto('file://' + html);
     await page.waitForSelector('body[data-ready="1"]');
     const out = html.replace(/\.html$/, '.png');

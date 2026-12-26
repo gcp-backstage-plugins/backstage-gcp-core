@@ -81,6 +81,8 @@ function breakRule(prefixes: readonly string[]): RegExp {
     // A `gh-`/`gl-` word and a configured prefix count as a word: not after a letter or digit (`high-12` is no `gh-12`).
     const words = ['g[hl]-', ...prefixes.filter(p => p !== ANY_PREFIX).map(p => `${escape(p)}-?`)];
     const after = [`(?<![a-z0-9])(?:${words.join('|')})`, ...(prefixes.includes(ANY_PREFIX) ? ['-'] : [])];
+    // configured prefixes are escaped; the rest is a constant
+    // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
     rule = new RegExp(`(?<=[#!&$%])(?=\\w)|(?<=${after.map(p => `(?:${p})`).join('|')})(?=\\d)`, 'gi');
     rules.set(key, rule);
   }

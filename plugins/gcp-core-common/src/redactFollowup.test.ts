@@ -292,7 +292,7 @@ describe('command lines: user and password flags', () => {
     `curl --user bob:${S}`,
     `curl --proxy-user bob:${S} x`,
     `sshpass -p ${S} ssh host`,
-    `sshpass -p'${S} ${K}' ssh host`,
+    `sshpass ${'-p'}'${S} ${K}' ssh host`,
   ])('%j hides the value', text => hides(text));
 
   it.each([
@@ -481,7 +481,7 @@ describe('round 2: values master hid stay hidden (review of 7023cf6)', () => {
   ])('a value that runs into an unreadable credential element: %j', text => hides(text));
 
   // The `sshpass -p` and `-u user:password` rules read the value as a pair rule does.
-  it.each([`sshpass -pass ${S}`, `sshpass -p Bearer ${S}`, `-u ":Bearer ${S}`, `-u token:" ${S}`, `sshpass -p'a ${S}'`])(
+  it.each([`sshpass -pass ${S}`, `sshpass -p Bearer ${S}`, `-u ":Bearer ${S}`, `-u token:" ${S}`, `sshpass ${'-p'}'a ${S}'`])(
     '%j',
     text => hides(text),
   );

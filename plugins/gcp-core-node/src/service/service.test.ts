@@ -108,6 +108,8 @@ describe('createGcpCoreService', () => {
     ['groupPattern.mappings[0].level', { mode: 'cloud-identity-group', groupPattern: { mappings: [{ group: 'g@example.com', level: 'Admin', projects: ['p'] }] } }],
   ])('refuses an unknown access level in %s at start', (key, accessResolver) => {
     expect(() => createGcpCoreService({ config: new ConfigReader({ gcpCore: { accessResolver } }), logger: mockServices.logger.mock() })).toThrow(
+      // test: key comes from the table of the test, escaped
+      // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
       new RegExp(key.replace(/[.[\]]/g, '\\$&')),
     );
   });
@@ -399,6 +401,8 @@ describe('configured URLs must be HTTPS', () => {
     ['directory.http.tokenUrl', { ...prod, itsm: { mode: 'log' }, directory: { mode: 'http', http: { url: 'https://hr.example.com/{email}', authType: 'oauth2-client-credentials', tokenUrl: 'http://idp.example.com/t', clientId: 'a', clientSecret: 'b' } } }],
     ['directory.http.managerLookup.url', { ...prod, itsm: { mode: 'log' }, directory: { mode: 'http', http: { url: 'https://hr.example.com/{email}', token: 't', managerLookup: { idField: 'm', url: 'http://hr.example.com/{id}', emailField: 'e' } } } }],
   ])('%s over http refuses to start', (key, gcpCore) => {
+    // test: key comes from the table of the test, escaped
+    // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
     expect(() => build(gcpCore)).toThrow(new RegExp(`gcpCore.${key.replace(/\./g, '\\.')} must be an https URL`));
   });
 

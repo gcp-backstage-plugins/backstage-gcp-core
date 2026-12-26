@@ -6,7 +6,7 @@ describe('createRefusedEmailLog', () => {
     const log = createRefusedEmailLog('directory', logger);
     log(' John-@example.com ');
     log('john-@EXAMPLE.com');
-    log('a‮b-@example.com');
+    log('a\u202Eb-@example.com');
     expect(logger.warn.mock.calls).toEqual([
       [REFUSED_EMAIL_MESSAGE, { source: 'directory', email: 'john-@example.com' }],
       [REFUSED_EMAIL_MESSAGE, { source: 'directory', email: 'a b-@example.com' }],
