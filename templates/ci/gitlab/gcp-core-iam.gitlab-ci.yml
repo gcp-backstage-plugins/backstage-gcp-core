@@ -1,7 +1,21 @@
 # Terraform plan/apply of the gcp-core read-only IAM (templates/terraform/), keyless.
 # GitLab OIDC id_tokens: https://docs.gitlab.com/ci/secrets/id_token_authentication/
 # Workload Identity Federation with GitLab: https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines
-# The WIF provider's attribute condition must bind the protected branch (assertion.ref == "<default-branch>").
+# The WIF provider's attribute condition must bind this project and the protected branch, the project by its numeric id
+# (https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines,
+# https://docs.gitlab.com/ci/secrets/id_token_authentication/). Existing GitLab setups should add the project id.
+# Every claim of the condition needs an attribute mapping: add these first, or in the same command, keeping the
+# mappings already there:
+#   attribute.project_id=assertion.project_id
+#   attribute.ref_type=assertion.ref_type
+#   attribute.ref=assertion.ref
+# Condition (the id is the CI variable CI_PROJECT_ID):
+#   assertion.project_id == "<project-id>" && assertion.ref_type == "branch" && assertion.ref == "<default-branch>"
+# Optional: && assertion.ref_protected == "true", with attribute.ref_protected=assertion.ref_protected.
+# On assertion.project_path? Replace that comparison with the one on project_id. For a binding on
+# attribute.project_path, add one on attribute.project_id, then remove the old one.
+# The plan on merge requests is refused by this condition: a separate read-only identity for it is issue #140 of
+# gcp-core.
 variables:
   TF_ROOT: infra/gcp-core-iam
   WIF_PROVIDER: projects/<project-number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
