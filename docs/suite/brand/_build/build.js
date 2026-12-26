@@ -67,6 +67,8 @@ const ORDER = ['gcp-core', 'gca-license-manager', 'looker-core-admin', 'gcp-spen
 // ---------------------------------------------------------------- fonts
 function fontFace() {
   const f = (family, file, weight) => {
+    // build script: font file names written in this file
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const p = path.join(FONTS, file);
     const b64 = fs.readFileSync(p).toString('base64');
     return `@font-face{font-family:"${family}";font-style:normal;font-weight:${weight};font-display:block;src:url(data:font/woff2;base64,${b64}) format("woff2")}`;

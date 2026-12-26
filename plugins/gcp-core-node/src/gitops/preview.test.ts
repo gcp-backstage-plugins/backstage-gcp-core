@@ -493,6 +493,8 @@ describe('the reads of a preview cannot write: by construction', () => {
   const ALLOWED = ['node:crypto', '@gcp-backstage/backstage-plugin-gcp-core-common', './plan', './refusals', './mutations', './versions', './types', '../helpers/trustedFields'];
 
   it.each(['gitlabReads.ts', 'githubReads.ts', 'plan.ts', 'refusals.ts', 'versions.ts', 'mutations.ts'])('%s', file => {
+    // test: file names written in the test
+    // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal
     const source = readFileSync(join(__dirname, file), 'utf8');
     const imported = [...source.matchAll(/(?:from|import\()\s*'([^']+)'/g)].map(m => m[1]);
     expect(imported.filter(name => !ALLOWED.includes(name))).toEqual([]);

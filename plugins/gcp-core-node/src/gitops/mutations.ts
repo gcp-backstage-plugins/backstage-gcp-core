@@ -51,6 +51,8 @@ export function tfvarsSetMutation(path: string, key: string, value: unknown): Fi
     apply(current) {
       const line = `${key} = ${JSON.stringify(value)}`;
       const text = current ?? '';
+      // key is validated as a tfvars identifier just above
+      // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
       const re = new RegExp(`^${key}\\s*=.*$`, 'm');
       if (re.test(text)) return text.replace(re, line);
       return `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`;
