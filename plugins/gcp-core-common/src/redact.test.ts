@@ -2,9 +2,10 @@ import { redactUserinfo } from './userinfo';
 import { GcpCoreError, isGcpCoreError, redactText, redactValue, safeErrorSummary, toErrorBody } from './index';
 import { bestOf, growth, LINEAR_GROWTH_MAX } from './timing.testUtils';
 
-// A made-up Google token, built so that secret scanners see none in this file.
+// Made-up Google and GitLab tokens, built so that secret scanners see none in this file.
 const YA29 = ['ya29', ''].join('.');
-const LEAKY = `POST https://bot:hunter2@git.example.com/api/v4/x?private_token=abc123&ok=1#frag failed: Authorization: Bearer ${YA29}a0AfH6SMBsecret token=s3cr3t password: p4ss glpat-AbCdEfGhIjKlMnOpQrStUv ghp_0123456789abcdefghijABCDEFGHIJ eyJhbGciOi.eyJzdWIiOi.SflKxwRJSMeKKF2QT4fwpM`;
+const GLPAT = ['glpat', 'AbCdEfGhIjKlMnOpQrStUv'].join('-');
+const LEAKY = `POST https://bot:hunter2@git.example.com/api/v4/x?private_token=abc123&ok=1#frag failed: Authorization: Bearer ${YA29}a0AfH6SMBsecret token=s3cr3t password: p4ss ${GLPAT} ghp_0123456789abcdefghijABCDEFGHIJ eyJhbGciOi.eyJzdWIiOi.SflKxwRJSMeKKF2QT4fwpM`;
 
 describe('redactText', () => {
   it('removes credentials, query strings, tokens and opaque secrets', () => {

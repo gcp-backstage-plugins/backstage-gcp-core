@@ -410,6 +410,8 @@ async function render(jobs) {
   const browser = await chromium.launch();
   for (const [html, h] of jobs) {
     const page = await browser.newPage({ viewport: { width: 1280, height: h }, deviceScaleFactor: 1 });
+    // a file this script has just written, under its own folder: no outside input
+    // nosemgrep: javascript.playwright.security.audit.playwright-goto-injection.playwright-goto-injection
     await page.goto('file://' + html);
     await page.waitForSelector('body[data-ready="1"]');
     const out = html.replace(/\.html$/, '.png');

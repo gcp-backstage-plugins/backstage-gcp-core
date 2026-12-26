@@ -1,2 +1,4 @@
 # A made-up GitLab token that the redaction tests need (not a credential).
 6788f7dbfcb5b13e5325d64fe2db091c236c9598:plugins/gcp-core-common/src/redact.test.ts:gitlab-pat:3
+# The same made-up token, in the commit of this pull request that touched its line.
+98c60080c36092f1fbe8b1637868e0641954ddca:plugins/gcp-core-common/src/redact.test.ts:gitlab-pat:7
