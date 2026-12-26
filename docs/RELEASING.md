@@ -28,7 +28,8 @@ allow-list (`dist/`, `README.md`, `LICENSE`, `NOTICE`, `package.json`, the decla
 other files and directories `files` names, such as `migrations/`; never `src/`). In those, only JavaScript,
 declarations and data files pass: no dotfile, key, secret or token file, TypeScript source, `test/` or `fixtures/`
 directory. It also refuses an
-unresolved `workspace:` range, a missing entry point and an absolute path.
+unresolved `workspace:` range, a missing entry point, an absolute path, and an import in `dist/` (code or declarations)
+of a package that `package.json` does not declare as a dependency.
 
 ## Settings, once
 

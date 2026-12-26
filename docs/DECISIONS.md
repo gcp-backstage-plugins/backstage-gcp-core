@@ -13,6 +13,9 @@ answers that are not standing rules.
 
 | Date | Scope key | Decision | Source | Status |
 |---|---|---|---|---|
+| 2026-12-25 | `npm.first-version` | The first version of the gcp-core packages on npm is 0.3.0. | Operator, decision sheet of 2026-12-25, questions 2 to 4 | in force |
+| 2026-12-25 | `npm.dist-tag` | The first publication is made under the dist-tag `latest`. | Operator, decision sheet of 2026-12-25, questions 2 to 4 | in force |
+| 2026-12-25 | `npm.first-publication` | The first publication goes through npm's staged publishing, `common` alone first, and nothing is published without the operator's separate approval (the row `npm.publication` stays true until the publication). | Operator, decision sheet of 2026-12-25, questions 2 to 4 | in force |
 | 2026-12-25 | `platform.upgrade-timing` | The Backstage upgrade is planned after the first adopter's requests. | Operator, decision sheet of 2026-12-25, question 7 | in force |
 | 2026-12-23 | `ui.backstage-ui` | The whole plugin suite draws its screens with `@backstage/ui`, the official Backstage component library, and its design tokens, starting with the common kit `gcp-core-react` (#98): no hand-made control where the library has one. | Operator, 2026-12-23 (orchestrator relay) | in force |
 | 2026-12-23 | `deps.ldapts` | `ldapts` is accepted as a runtime dependency of `gcp-core-node`, and the 7-day age gate is waived for version 9.3.11 only so that it is used now; the exception in `.yarnrc.yml` is removed after 2026-12-29, and the gate stays on for everything else. Reason: the LDAP directory (#90) needs the StartTLS fixes of that version; replaces no row. | Operator, 2026-12-23 (orchestrator relay) | in force |

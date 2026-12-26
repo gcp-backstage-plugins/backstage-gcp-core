@@ -38,8 +38,8 @@ A trusted publisher needs an existing package, so each package is first created 
 - **Bootstrap version**: a `X.Y.Z-bootstrap.0` pre-release published with 2FA, deprecated afterwards. Known to work, but
   leaves a public version with code.
 
-Proposed, for the operator to choose: the staged way, tried first on one package, with the bootstrap version as the
-fallback ([RELEASING.md §First publication](../RELEASING.md#first-publication)).
+The operator chose the staged way ([DECISIONS.md](../DECISIONS.md), `npm.first-publication`), tried first on one
+package, with the bootstrap version as the fallback ([RELEASING.md §First publication](../RELEASING.md#first-publication)).
 
 ## Consequences
 
