@@ -52,13 +52,35 @@ function afterString(text: string, from: number): number {
   throw unreadable();
 }
 
-/** After the `}` that closes an interpolation or a directive. */
+/**
+ * After the comment that opens at `from`, or `undefined` when none opens there. A `#` or `//` comment stops before its
+ * line feed; a `/*` one may span lines.
+ */
+function afterComment(text: string, from: number): number | undefined {
+  if (text[from] === '#' || text.startsWith('//', from)) {
+    const end = text.indexOf('\n', from);
+    return end < 0 ? text.length : end;
+  }
+  if (!text.startsWith('/*', from)) return undefined;
+  const end = text.indexOf('*/', from + 2);
+  if (end < 0) throw unreadable();
+  return end + 2;
+}
+
+/** After the quoted string or the heredoc that opens at `from`, or `undefined` when none opens there. */
+function afterText(text: string, from: number): number | undefined {
+  if (text[from] === '"') return afterString(text, from);
+  return text[from] === '<' ? afterHeredoc(text, from) : undefined;
+}
+
+/** After the `}` that closes an interpolation or a directive: an expression, with strings and comments of its own. */
 function afterTemplate(text: string, from: number): number {
   let depth = 1;
   let i = from;
   while (i < text.length) {
-    if (text[i] === '"') {
-      i = afterString(text, i);
+    const skipped = afterComment(text, i) ?? afterText(text, i);
+    if (skipped !== undefined) {
+      i = skipped;
       continue;
     }
     if (text[i] === '{') depth += 1;
@@ -69,16 +91,39 @@ function afterTemplate(text: string, from: number): number {
   throw unreadable();
 }
 
-/** After the closing word of the heredoc that opens at `from`, or `undefined` when none opens there. */
+/**
+ * What HCL trims around the closing word of a heredoc: the spaces of Go's `bytes.TrimSpace` but the line ends. It is not
+ * what `\s` or `trim` take: U+0085 is one of them, U+FEFF is not.
+ */
+const HEREDOC_BLANKS = '[\\t\\v\\f \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*';
+
+/**
+ * After the closing word of the heredoc that opens at `from`, or `undefined` when none opens there. The word closes it
+ * on a line of its own, ended by a line feed (no other character ends a line) and holding no interpolation.
+ */
 function afterHeredoc(text: string, from: number): number | undefined {
   const opening = /<<-?([\p{ID_Start}_][\p{ID_Continue}-]*)\r?\n/uy;
   opening.lastIndex = from;
   const word = opening.exec(text)?.[1];
   if (!word) return undefined;
-  const closing = new RegExp(`^[ \\t]*${word}(?=[ \\t]*\\r?$)`, 'gmu');
-  closing.lastIndex = opening.lastIndex;
-  if (!closing.exec(text)) throw unreadable();
-  return closing.lastIndex;
+  // Without the `m` flag, `^` and `$` are the ends of the line given.
+  const closing = new RegExp(`^${HEREDOC_BLANKS}${word}${HEREDOC_BLANKS}\\r?$`, 'u');
+  let i = opening.lastIndex;
+  let lineStart = i;
+  let plain = true;
+  while (i < text.length) {
+    if (text.startsWith('$${', i) || text.startsWith('%%{', i)) i += 3;
+    else if (text.startsWith('${', i) || text.startsWith('%{', i)) {
+      i = afterTemplate(text, i + 2);
+      plain = false;
+    } else if (text[i] === '\n') {
+      if (plain && closing.test(text.slice(lineStart, i))) return text[i - 1] === '\r' ? i - 1 : i;
+      i += 1;
+      lineStart = i;
+      plain = true;
+    } else i += 1;
+  }
+  throw unreadable();
 }
 
 /** The top-level assignments, in order. Throws on a file whose strings, comments or brackets cannot be followed. */
@@ -87,7 +132,8 @@ export function topLevelAssignments(text: string): Assignment[] {
   let current: Assignment | undefined;
   let depth = 0;
   let i = 0;
-  const assignment = /([\p{ID_Start}_][\p{ID_Continue}-]*)[ \t]*=(?!=)/uy;
+  // Between a name and its `=`: spaces, tabs and `/* */` comments.
+  const assignment = /([\p{ID_Start}_][\p{ID_Continue}-]*)(?:[ \t]|\/\*(?:[^*]|\*(?!\/))*\*\/)*=(?!=)/uy;
   while (i < text.length) {
     const c = text[i];
     if (c === '\n') {
@@ -98,19 +144,14 @@ export function topLevelAssignments(text: string): Assignment[] {
       i += 1;
       continue;
     }
-    if (c === ' ' || c === '\t' || c === '\r' || c === '\uFEFF') {
+    // The blanks of HCL: a space, a tab, the carriage return of a line end, the byte order mark of the file.
+    if (c === ' ' || c === '\t' || (c === '\r' && text[i + 1] === '\n') || (c === '\uFEFF' && i === 0)) {
       i += 1;
       continue;
     }
-    if (c === '#' || text.startsWith('//', i)) {
-      const end = text.indexOf('\n', i);
-      i = end < 0 ? text.length : end;
-      continue;
-    }
-    if (text.startsWith('/*', i)) {
-      const end = text.indexOf('*/', i + 2);
-      if (end < 0) throw unreadable();
-      i = end + 2;
+    const comment = afterComment(text, i);
+    if (comment !== undefined) {
+      i = comment;
       continue;
     }
     if (!current && depth === 0) {
@@ -122,9 +163,8 @@ export function topLevelAssignments(text: string): Assignment[] {
         continue;
       }
     }
-    const heredoc = c === '<' ? afterHeredoc(text, i) : undefined;
-    if (heredoc !== undefined) i = heredoc;
-    else if (c === '"') i = afterString(text, i);
+    const skipped = afterText(text, i);
+    if (skipped !== undefined) i = skipped;
     else {
       if (c === '(' || c === '[' || c === '{') depth += 1;
       if (c === ')' || c === ']' || c === '}') depth -= 1;

@@ -4,7 +4,8 @@ bump: fix
   file when the key was already there; `${` and `%{` are now escaped, `\b` and `\f` use escapes that HCL reads, and an
   assignment on several lines is replaced whole (it left its other lines behind).
 - `-node`: `tfvarsSetMutation` finds an indented assignment instead of appending a second one, leaves alone the same
-  name inside a map, a comment or a heredoc, keeps a comment after the assignment and the line ends of the file.
+  name inside a map, a comment or a heredoc, keeps a comment after the assignment and the line ends of the file. The
+  comments **inside** an assignment that is replaced are lost.
 - `-node`: `tfvarsSetMutation` now throws on a value with no literal form (`undefined`, `NaN`, an infinite number, half a
   surrogate pair) and on a file whose strings, comments or brackets are not closed.
 - `-node`: `jsonFileMutation` and `stableJson` throw rather than write something else (no value, `NaN`, an infinite

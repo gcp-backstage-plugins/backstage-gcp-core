@@ -116,6 +116,10 @@ const OTHERS = [
   'target_2 = 1',
   'a.target = 1',
   '',
+  // Only a line feed ends a line in HCL: none of these ends the heredoc.
+  'u1 = <<EOT\na\u2028EOT\u2028target = 2\n\u2029EOT\nEOT',
+  'u2 = <<EOT\n${\n"EOT"\n}\nEOT',
+  'u3 = "${ /* } \\" */ 2 }"',
 ];
 const PREVIOUS = ['"old"', '[\n  "a",\n  "b",\n]', '{\n  "k" = "}"\n}', '<<EOT\nold\nEOT', '"a $${x} \\" b"', '1'];
 
@@ -187,6 +191,74 @@ describe('tfvarsSetMutation: cases', () => {
       expect(() => set(file, 2)).toThrow(/x\.tfvars/);
     },
   );
+});
+
+/**
+ * Where HCL sees a line end, a blank or a token, checked with `hashicorp/hcl` v2.26.0: a line ends at a line feed only,
+ * spaces and tabs are blanks, and the closing word of a heredoc is trimmed of any Unicode space (Go's `TrimSpace`).
+ */
+describe('tfvarsSetMutation: read as HCL reads', () => {
+  const set = (file: string) => tfvarsSetMutation('x.tfvars', 'apis', 2).apply(file)!;
+
+  it.each(['\u2028', '\u2029', '\u0085', '\u000b', '\u000c', '\u00a0', '\ufeff'])(
+    'a heredoc with %j around its closing word is not ended by it',
+    c => {
+      const heredoc = `x = <<EOT\na${c}EOT${c}b\nEOT`;
+      expect(set(`${heredoc}\napis = 1\n`)).toBe(`${heredoc}\napis = 2\n`);
+      expect(set(`${heredoc}\n`)).toBe(`${heredoc}\napis = 2\n`);
+      // The heredoc is the value that is changed: the whole of it goes.
+      expect(tfvarsSetMutation('x.tfvars', 'x', 2).apply(`${heredoc}\nb = 1\n`)).toBe('x = 2\nb = 1\n');
+    },
+  );
+
+  it.each(['\u00a0EOT\u2028', '\u000bEOT', '\u000c\u0085\u3000EOT\u2009', '\tEOT  '])('the line %j closes a heredoc', closing => {
+    expect(set(`x = <<EOT\na\n${closing}\napis = 1\n`)).toBe(`x = <<EOT\na\n${closing}\napis = 2\n`);
+  });
+
+  it('a byte order mark does not close a heredoc, and is a blank only at the start of the file', () => {
+    expect(set('x = <<EOT\nEOT\ufeff\napis = 1\nEOT\n')).toBe('x = <<EOT\nEOT\ufeff\napis = 1\nEOT\napis = 2\n');
+    expect(set('\ufeffapis = 1\n')).toBe('\ufeffapis = 2\n');
+  });
+
+  it('a closing word without a line feed after it closes nothing', () => {
+    expect(() => set('x = <<EOT\na\nEOT')).toThrow(/x\.tfvars/);
+  });
+
+  it.each([
+    ['the closing word after an interpolation', 'x = <<EOT\n${1}EOT\napis = 9\nEOT'],
+    ['the closing word inside an interpolation', 'x = <<EOT\n${\n"EOT"\n}\nEOT'],
+    ['an escaped interpolation', 'x = <<EOT\n$${\nEOT'],
+    ['a comment inside a template', 'x = "${ /* } \\" */ 2 }"'],
+    ['a line comment inside a template', 'x = "${ # } "\n 2 }"'],
+    ['a heredoc inside a template', 'x = "${<<EOT\n}"\nEOT\n}"'],
+    ['a brace inside an object inside a template', 'x = "${ {a="}"}.a }"'],
+    ['a lone carriage return in a comment', '# a\rapis = 9'],
+  ])('follows %s', (_name, other) => {
+    expect(set(`${other}\napis = 1\n`)).toBe(`${other}\napis = 2\n`);
+  });
+
+  it.each(['apis /* c */ = 1', 'apis /*\n*/ = 1', 'apis/* = */= 1'])('finds the assignment %j', assignment => {
+    expect(set(`${assignment}\nb = 1\n`)).toBe('apis = 2\nb = 1\n');
+  });
+
+  it('replaces an assignment on a last line that has no line feed', () => {
+    expect(set('b = 1\napis = 1')).toBe('b = 1\napis = 2');
+    expect(set('apis = [\n1,\n]')).toBe('apis = 2');
+  });
+
+  it('keeps the carriage return of a last line it replaces', () => {
+    expect(set('apis = 1\r\n')).toBe('apis = 2\r\n');
+    expect(set('x = <<EOT\r\na\r\nEOT\r\napis = 1\r\n')).toBe('x = <<EOT\r\na\r\nEOT\r\napis = 2\r\n');
+    expect(tfvarsSetMutation('x.tfvars', 'x', 2).apply('x = <<EOT\r\na\r\nEOT\r\n')).toBe('x = 2\r\n');
+  });
+
+  it('replaces the whole of an expression in parentheses over several lines', () => {
+    expect(set('apis = (1 +\n2)\nb = 1\n')).toBe('apis = 2\nb = 1\n');
+  });
+
+  it('refuses a bracket closed before it is opened, even when the count ends even', () => {
+    expect(() => set('x = )(\napis = 1\n')).toThrow(/x\.tfvars/);
+  });
 });
 
 describe('jsonFileMutation: property', () => {
