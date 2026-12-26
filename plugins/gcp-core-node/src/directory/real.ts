@@ -12,6 +12,8 @@ export function jsonPath(value: unknown, path: string): unknown {
   let cur: unknown = value;
   for (const key of path.split('.')) {
     if (cur === null || typeof cur !== 'object') return undefined;
+    // read only, nothing is assigned; the path is the operator's field mapping
+    // nosemgrep: javascript.lang.security.audit.prototype-pollution.prototype-pollution-loop.prototype-pollution-loop
     cur = (cur as Record<string, unknown>)[key];
   }
   return cur;

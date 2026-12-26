@@ -16,6 +16,8 @@ const css = readFileSync(join(dirname(require.resolve('@backstage/ui/package.jso
 /** Custom properties of one theme: every rule whose selector names it, in file order. */
 function tokens(mode: 'light' | 'dark'): Map<string, string> {
   const found = new Map<string, string>();
+  // test: mode is one of two literals
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   const blocks = css.matchAll(new RegExp(`\\[data-theme-mode=['"]?${mode}['"]?\\][^{}]*\\{([^{}]*)\\}`, 'g'));
   for (const [, body] of blocks) {
     for (const [, name, value] of body.matchAll(/(--bui-[\w-]+):\s*([^;]+);/g)) found.set(name, value.trim());

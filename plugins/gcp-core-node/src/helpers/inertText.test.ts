@@ -50,7 +50,7 @@ describe('closing keywords, bidi controls and Jira markup', () => {
   });
 
   it('bidirectional controls are dropped', () => {
-    expect(inertLine('a‮b⁦c⁩d‏e', 50)).toBe('abcde');
+    expect(inertLine('a\u202Eb\u2066c\u2069d\u200Fe', 50)).toBe('abcde');
   });
 });
 

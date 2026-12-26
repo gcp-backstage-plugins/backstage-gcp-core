@@ -1212,7 +1212,7 @@ function weakPairs(text: string): string {
  * after the first `:` is replaced, unless both parts are numbers (`docker run -u 1000:1000`, a user and group id).
  * `sshpass -p x`: the word after `-p`. This rule runs after the others, so a credential name there that starts a pair
  * of its own (`sshpass -p pw: x`) has its value read first; a part already replaced is left as it is. A quoted
- * `sshpass -p` value is read first, whole (`sshpass -p'a b'`).
+ * `sshpass -p` value is read first, whole (`-p'a b'`).
  */
 const USER_FLAG = /(?<![\w-])(?:(?:-u|-U|--user|--proxy-user|--basic-auth)(?:[ \t]+|=)(?!-)([^\s:@]+):(\S+)|sshpass[ \t]+-p(?![\p{L}-])[ \t]*)/gu;
 

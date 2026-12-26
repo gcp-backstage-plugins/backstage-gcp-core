@@ -94,6 +94,8 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  */
 function keepPattern(keep: readonly string[]): RegExp {
   const values = [...new Set(keep.filter(v => v))].sort((a, b) => b.length - a.length).map(escape);
+  // every value is escaped; the rest is a constant
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   return new RegExp(`(?<=^|[\\s("',;])(?:${[...values, ISO_DATE_SOURCE].join('|')})(?=$|[\\s).,;:!?"'])`, 'g');
 }
 

@@ -113,6 +113,8 @@ Until the first release, gcp-core and the plugins of the suite move together: th
 - `-react`: `KpiTile` with a `status` shows it in words ("Status: Amber"), not by the colour of its accent alone (#126).
 - `templates/ci/`: use the numeric ids recommended by Google in the workload identity condition, and map each claim it
   names. Existing GitLab setups should add the project id.
+- `templates/ci/github/`: the actions are pinned to the commit of a release (checkout v7.0.1, google-github-actions/auth
+  v3.0.0, setup-terraform v4.0.1) instead of a `<sha>` placeholder; re-check them before use.
 - `-node`: `tfvarsSetMutation` writes a value as given. A value holding `$&`, `` $` ``, `$'`, `$1` or `$$` changed the
   file when the key was already there; `${` and `%{` are now escaped, `\b` and `\f` use escapes that HCL reads, and an
   assignment on several lines is replaced whole (it left its other lines behind).

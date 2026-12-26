@@ -15,7 +15,7 @@
 # add one on attribute.repository_id, then remove the old one.
 # The plan on pull requests is refused by this condition: a separate read-only identity for it is issue #140 of
 # gcp-core.
-# Pin each action by the full SHA of the release you reviewed (replace <sha>).
+# Actions are pinned by full commit SHA: re-check each against its release tag before use.
 name: gcp-core IAM
 on:
   pull_request:
@@ -38,14 +38,14 @@ jobs:
       run:
         working-directory: infra/gcp-core-iam
     steps:
-      - uses: actions/checkout@<sha> # v4 or later
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: google-github-actions/auth@<sha> # v2 or later
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_TERRAFORM_SA }}
-      - uses: hashicorp/setup-terraform@<sha> # v3 or later
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
       - run: terraform init -input=false
       - if: github.event_name == 'pull_request'
         run: terraform plan -input=false -lock-timeout=60s

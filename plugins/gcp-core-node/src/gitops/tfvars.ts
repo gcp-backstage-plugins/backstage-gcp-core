@@ -107,6 +107,8 @@ function afterHeredoc(text: string, from: number): number | undefined {
   const word = opening.exec(text)?.[1];
   if (!word) return undefined;
   // Without the `m` flag, `^` and `$` are the ends of the line given.
+  // word holds identifier characters and hyphens only (the pattern above): nothing to escape
+  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
   const closing = new RegExp(`^${HEREDOC_BLANKS}${word}${HEREDOC_BLANKS}\\r?$`, 'u');
   let i = opening.lastIndex;
   let lineStart = i;
