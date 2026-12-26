@@ -86,3 +86,4 @@ url-host  scripts/release/publish.cjs  docs.npmjs.com  # npm official documentat
 url-host  scripts/release/publish.cjs  registry.npmjs.org  # the public npm registry, the only publication target
 url-host  scripts/release/testing.cjs  github.com/example  # fixture repository of the release tooling tests
 url-host  scripts/release/release.test.cjs  github.com/example  # fixture repository of the release tooling tests
+url-host  scripts/trivy-coverage-check.py  trivy.dev  # Trivy official documentation, cited for the JSON report format
