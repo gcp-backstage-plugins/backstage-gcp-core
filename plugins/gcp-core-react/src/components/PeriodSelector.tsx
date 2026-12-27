@@ -1,4 +1,5 @@
 import { Select } from '@backstage/ui';
+import { firstOfEach } from './keys';
 
 /** A selectable reporting period. */
 export interface Period {
@@ -25,7 +26,7 @@ export function PeriodSelector(props: {
   return (
     <Select
       label={props.label ?? 'Period'}
-      options={periods.map(p => ({ value: p.id, label: p.label }))}
+      options={firstOfEach(periods, p => p.id).map(p => ({ value: p.id, label: p.label }))}
       value={props.value}
       onChange={key => props.onChange(String(key))}
       style={{ width: '100%', maxWidth: 240 }}

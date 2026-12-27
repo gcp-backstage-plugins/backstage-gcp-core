@@ -3,6 +3,7 @@ import { Alert, Select, SelectItem, Text } from '@backstage/ui';
 import { useApi } from '@backstage/core-plugin-api';
 import type { ProjectAccessLevel, ScopedGcpProject } from '@gcp-backstage/backstage-plugin-gcp-core-common';
 import { gcpCoreApiRef } from '../api';
+import { firstOfEach } from './keys';
 
 /** Key of the "Select a project" option; no Google Cloud project id can hold an underscore. */
 const NONE = '_none';
@@ -51,7 +52,7 @@ export function ProjectPicker(props: {
       placeholder="Select a project"
       items={[
         { id: NONE, label: 'Select a project' },
-        ...projects.map(p => ({
+        ...firstOfEach(projects, p => p.projectId).map(p => ({
           id: p.projectId,
           label: `${p.displayName} (${p.projectId})${p.environment ? ` · ${p.environment}` : ''}`,
         })),
