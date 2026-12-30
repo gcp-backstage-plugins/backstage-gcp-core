@@ -447,8 +447,6 @@ Then publish as above (re-run of the failed jobs).
 
 - The ranges written in each `package.json`, resolved in their own tree. The root `resolutions` of this repository
   (security floors such as `ws` or `tar`) do **not** travel with the packages: an adopter's own tree decides.
-- `-node` asks for `ldapts@^9.3.11`, published on 2026-12-22: an installer that holds back versions younger than N days
-  refuses it until it is old enough. The exception in [`.yarnrc.yml`](../.yarnrc.yml) only concerns this repository.
 - Moving from the git pin: [HOW_TO_INTEGRATE.md](../HOW_TO_INTEGRATE.md#from-the-git-pin-to-npm).
 
 ## Using this in another repository of the suite
