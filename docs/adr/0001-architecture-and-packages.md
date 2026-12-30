@@ -64,8 +64,8 @@ Every runtime dependency beyond `@backstage/*` is justified here; a new one need
 
 #### Amendment of 2026-12-23: `ldapts` (#90)
 
-**Status: ACCEPTED** by the operator on 2026-12-23, with the 7-day age gate waived for `ldapts@9.3.11` only
-(`docs/DECISIONS.md` `deps.ldapts`).
+**Status: ACCEPTED** by the operator on 2026-12-23, with the 7-day age gate waived for `ldapts@9.3.11` only,
+until 2026-12-30 (`docs/DECISIONS.md` `deps.ldapts`).
 
 - **Why a dependency**: LDAP is a binary protocol (BER, [RFC 4511](https://www.rfc-editor.org/rfc/rfc4511)); writing
   a client is more code and more risk than using one.
@@ -75,7 +75,8 @@ Every runtime dependency beyond `@backstage/*` is justified here; a new one need
 - **Alternatives**: `ldapjs` is marked decommissioned on npm; no `node:` module speaks LDAP.
 - **Why 9.3.11** (published 2026-12-22): 9.3.7 to 9.3.11 fix the StartTLS upgrade, and gcp-core relies on those fixes
   in StartTLS mode. LDAPS does not use that code. The one-connection rule of the provider is kept on top of them.
-  Remove the entry of `npmPreapprovedPackages` in `.yarnrc.yml` after 2026-12-29.
+  The exception has ended: the version cleared the 7-day gate on 2026-12-29 at 21:46 UTC, and its entry of
+  `npmPreapprovedPackages` in `.yarnrc.yml` was removed on 2026-12-30 (#97).
 
 The age gate protects against a compromised release, so 9.3.11 was compared with 9.3.6 on 2026-12-23:
 
