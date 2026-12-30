@@ -38,10 +38,10 @@ file is the way in for everyone. The project is **pre-alpha**: the code is built
    `yarn check:generated` runs every root script named `check:generated:<name>`; registered: `check:generated:diagrams`
    (each `.svg` of `docs/diagrams/` is the stamped export of its `.excalidraw` scene; how to regenerate them:
    [docs/diagrams/README.md](docs/diagrams/README.md)).
-   `harness.yml` holds a `security` job (SAST, dependency scan, secrets), on, and a `docs` job (zizmor, relative
-   links, operator decisions, job timeouts), commented out today: CI checks the links, `local-check.sh` also the
-   decisions and the timeouts. Every workflow pins its actions by full SHA, declares
-   `permissions` and a `timeout-minutes` per job (`contents: read` only for these two jobs).
+   `harness.yml` adds the `docs` job (zizmor, operator decisions, job timeouts; the links are checked by `ci.yml`)
+   and the `security` job (SAST, dependency scan, secrets). `local-check.sh` also runs the decisions and the timeouts.
+   Every workflow pins its actions by full SHA, declares `permissions` and a `timeout-minutes` per job
+   (`contents: read` only for these two jobs).
 5. **A draft PR**, `Closes #n` per issue, what was verified, what was not. "Ready for review"
    when everything is done and reviewed: the CI does not run on a draft.
 6. **Review**: a reviewer different from the author (a human, or another model for an agent). Answer every finding.

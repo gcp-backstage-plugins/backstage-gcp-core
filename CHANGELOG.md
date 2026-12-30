@@ -6,7 +6,7 @@ break. Pending entries are in [changelog.d/](changelog.d/README.md).
 Until the first release, gcp-core and the plugins of the suite move together: they pin one commit of gcp-core,
 [the recommended one](README.md#install).
 
-## 0.3.0 - 2026-12-25
+## 0.3.0 - 2026-12-30
 
 ### Breaking changes
 
@@ -54,6 +54,12 @@ Until the first release, gcp-core and the plugins of the suite move together: th
 - `-node`: since 0.2.0 an e-mail carried by more than one catalog `User` entity is refused: the identity resolver
   answers `UNAUTHENTICATED` to the sign-in that has it, and the `catalog` directory finds nobody for it (#87). Give each
   `User` entity its own address.
+- `-node`: `tfvarsSetMutation` now throws on a value with no literal form (`undefined`, `NaN`, an infinite number, half a
+  surrogate pair) and on a file whose strings, comments or brackets are not closed. Handle the error, or give a value
+  that can be written.
+- `-node`: `jsonFileMutation` and `stableJson` throw rather than write something else (no value, `NaN`, an infinite
+  number, and in `jsonFileMutation` a number of the file that JavaScript cannot hold). A date is written as its text,
+  and the CRLF line ends of a file are kept. Handle the error, or give a value that can be written.
 
 ### Added and changed
 
@@ -111,6 +117,9 @@ Until the first release, gcp-core and the plugins of the suite move together: th
   (and, on GitHub, the commit and its trees for a file that is changed, or is in a directory) (#125).
 - `-node`: GitLab lists a directory once per change request, not once per file (#125).
 - `-react`: `KpiTile` with a `status` shows it in words ("Status: Amber"), not by the colour of its accent alone (#126).
+- `-react`: `AuditLogTable` no longer breaks the page ("Cannot change the id of an item") when its entries change in
+  place: a filter, a sort, a page, a refresh. A row has the id of its entry (#147).
+- `-react`: `PeriodSelector` and `ProjectPicker` show an option given twice once (#147).
 - `templates/ci/`: use the numeric ids recommended by Google in the workload identity condition, and map each claim it
   names. Existing GitLab setups should add the project id.
 - `templates/ci/github/`: the actions are pinned to the commit of a release (checkout v7.0.1, google-github-actions/auth
@@ -121,8 +130,13 @@ Until the first release, gcp-core and the plugins of the suite move together: th
 - `-node`: `tfvarsSetMutation` finds an indented assignment instead of appending a second one, leaves alone the same
   name inside a map, a comment or a heredoc, keeps a comment after the assignment and the line ends of the file. The
   comments **inside** an assignment that is replaced are lost.
-- `-node`: `tfvarsSetMutation` now throws on a value with no literal form (`undefined`, `NaN`, an infinite number, half a
-  surrogate pair) and on a file whose strings, comments or brackets are not closed.
-- `-node`: `jsonFileMutation` and `stableJson` throw rather than write something else (no value, `NaN`, an infinite
-  number, and in `jsonFileMutation` a number of the file that JavaScript cannot hold). A date is written as its text,
-  and the CRLF line ends of a file are kept.
+- CI templates: a tighter identity for applying the IAM. GitHub: bound to the workflow file, on a push to the protected
+  branch, in a job of its own. GitLab: a protected branch and a push pipeline are required. A pull or merge request no
+  longer shows a plan: it is only validated, without any Google Cloud credential. Manual, scheduled, web, API and
+  triggered runs no longer get the identity.
+- If you copied a template, move in this order so that access is not lost: protect the branch; create a workload
+  identity pool and provider of this project's own with the mappings and condition of the template's header; grant
+  `roles/iam.workloadIdentityUser` to the new member, the former grant still there; point the pipeline at the new
+  provider (GitHub: `GCP_WIF_PROVIDER`; GitLab: `WIF_PROVIDER`); see one push run work, restoring the former
+  values if it does not; then remove the former grant. Only if your present pool and provider serve this project alone
+  may you add the mappings and the condition to that provider instead.
