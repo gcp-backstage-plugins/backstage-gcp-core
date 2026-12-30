@@ -100,6 +100,55 @@ describe('pack check', () => {
     it(`rejects ${title}`, () => assert.match(problems(change), message));
   }
 
+  const importing = (file, code, fields = {}) =>
+    problems((files, manifest) => {
+      Object.assign(manifest, fields);
+      files[file] = code;
+    });
+
+  for (const [title, file, code] of [
+    ['a type import', 'dist/index.d.ts', "import * as _f from '@backstage/frontend-plugin-api';"],
+    ['a type written in place', 'dist/index.d.ts', 'declare const a: import("left-pad").A;'],
+    ['a re-export', 'dist/index.d.ts', "export { a } from 'left-pad/deep';"],
+    ['a types reference', 'dist/index.d.ts', '/// <reference types="left-pad" />'],
+    ['a require', 'dist/index.cjs.js', "var a = require('left-pad');"],
+    ['a resolve', 'dist/index.cjs.js', "require.resolve('left-pad');"],
+    ['an ES import', 'dist/index.cjs.js', "import a from 'left-pad';"],
+    ['a side-effect import', 'dist/index.cjs.js', "import 'left-pad/style.css';"],
+    ['a dynamic import', 'dist/index.cjs.js', 'const a = () => import(`left-pad`);'],
+    ['an import after a regex that holds quotes', 'dist/index.cjs.js', `const q = /['"\/*]/; require('left-pad');`],
+    ['an import inside a template expression', 'dist/index.cjs.js', "const a = `x ${require('left-pad')} y`;"],
+  ]) {
+    it(`rejects ${title} of an undeclared package`, () =>
+      assert.match(importing(file, code), /imports left-pad|imports @backstage\/frontend-plugin-api/));
+  }
+
+  it('does not count a development dependency as declared', () => {
+    assert.match(importing('dist/index.cjs.js', "require('left-pad')", { devDependencies: { 'left-pad': '^1.0.0' } }), /left-pad/);
+  });
+
+  it('accepts declared packages, itself, built-ins, relative paths and what only looks like an import', () => {
+    const fields = {
+      peerDependencies: { react: '^18.0.0' },
+      optionalDependencies: { '@scope/opt': '^1.0.0' },
+    };
+    for (const [file, code] of [
+      ['dist/index.cjs.js', "require('@demo/a'); require('@demo/b/sub'); require('react/jsx-runtime'); require('@scope/opt');"],
+      ['dist/index.cjs.js', "require('node:fs'); require('fs/promises'); require('./x.cjs.js'); require('../y'); import('#internal');"],
+      ['dist/index.cjs.js', "// require('left-pad')\n/* import a from 'left-pad' */\nconst s = \"import a from 'left-pad'\"; o.require('left-pad'); Array.from('ab');"],
+      ['dist/index.cjs.js', "const s = `require('left-pad')`; const n = a / 2; const m = '/'; "],
+      ['dist/index.d.ts', "/** @example\n * import { x } from 'left-pad';\n */\n/// <reference types=\"node\" />\nexport {};"],
+    ]) {
+      assert.equal(importing(file, code, fields), '', code);
+    }
+  });
+
+  it('accepts in a declaration a package whose types are declared, not in the code', () => {
+    const fields = { dependencies: { '@demo/a': '^1.0.0', '@types/left-pad': '^1.0.0', '@types/scope__x': '^1.0.0' } };
+    assert.equal(importing('dist/index.d.ts', "import a from 'left-pad'; import b from '@scope/x';", fields), '');
+    assert.match(importing('dist/index.cjs.js', "require('left-pad')", fields), /left-pad/);
+  });
+
   const declaring = (entries, files) =>
     problems((all, manifest) => {
       manifest.files = entries;

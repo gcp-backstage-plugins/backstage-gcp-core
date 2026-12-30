@@ -1,6 +1,6 @@
 {
   "name": "@gcp-backstage/backstage-plugin-gcp-core-backend",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Optional gcp-core backend plugin: REST /api/gcp-core/v1 (my projects, health) for the shared project picker.",
   "license": "Apache-2.0",
   "repository": {

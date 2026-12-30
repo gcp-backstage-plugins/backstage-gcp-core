@@ -9,6 +9,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const { readJson, workspaces, commonVersion } = require('./lib.cjs');
 const { setVersion } = require('./version.cjs');
+const { undeclared } = require('./imports.cjs');
 
 const MANIFEST = 'release-manifest.json';
 
@@ -124,6 +125,16 @@ function checkTarball(tarball, { name, version, siblings, repositoryUrl, buildRo
     for (const [dep, range] of Object.entries(manifest[field] ?? {})) {
       if (/^(workspace|portal|link|file|patch|git)\b|:\/\//.test(range)) bad(`${field}.${dep} is "${range}"`);
       else if (siblings.includes(dep) && range !== `^${version}`) bad(`${field}.${dep} is "${range}", expected ^${version}`);
+    }
+  }
+
+  // What the built files import must come with the package: an installer that does not hoist finds nothing else.
+  const declared = new Set([manifest.name, ...DEPENDENCY_FIELDS.flatMap(field => Object.keys(manifest[field] ?? {}))]);
+  for (const [file, content] of entries) {
+    if (!/^dist\/.*(\.[cm]?js|\.d\.ts)$/.test(file)) continue;
+    const declaration = file.endsWith('.d.ts');
+    for (const dep of undeclared(content.toString('utf8'), { declared, declaration })) {
+      bad(`${file} imports ${dep}, which package.json does not declare`);
     }
   }
 
